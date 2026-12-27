@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-VERSION = "1.0.0"           # shown on the web page; CHANGELOG.md says what each one brought
+VERSION = "1.0.1"           # shown on the web page; CHANGELOG.md says what each one brought
 
 # The single list of decoy ports. configure.py builds the firewall and the
 # systemd socket from it, so the three can never disagree.

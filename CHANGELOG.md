@@ -4,6 +4,11 @@ All notable changes to My Honeypot are documented here.
 
 ---
 
+## [1.0.1] — 2026-12-27
+
+### Changed
+- The "SSH sign-in" email no longer has a "What it did" section, because signing in is all it reports. It still says when. The account and key are still on the web page.
+
 ## [1.0.0] — 2026-12-27
 
 First public version.

@@ -13,7 +13,7 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Alerts:** by email, through your own mail account, with a daily check-in
 - **Your log:** a web page on the Pi that only you can open, through SSH
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
-- **Version:** 1.0.0
+- **Version:** 1.0.1
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
 
@@ -40,7 +40,7 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 | tries fewer ports than that | Shown on the web page only |
 | signs in to the Pi's real SSH, you included | "SSH sign-in", within seconds. The same user, address and key again within 10 minutes goes into one follow-up |
 
-"Decoy touched", "Port scan", "SSH sign-in" and the summaries say which device it was: its name if your gateway knows one, its IP and MAC address, its network, and whether it was in an earlier alert. Then comes what it did, and what to do. They say if a sign-in was tried on a decoy, but never what was typed; that is on your web page.
+"Decoy touched", "Port scan", "SSH sign-in" and the summaries say which device it was: its name if your gateway knows one, its IP and MAC address, its network, and whether it was in an earlier alert. Then comes what it did (for an SSH sign-in, only when), and what to do. They say if a sign-in was tried on a decoy, but never what was typed; that is on your web page.
 
 You also get "Daily check-in" once a day after 4:00. Its subject says "all well" or how many things need attention, and those come first, with what to do. Below are the alerts, devices and SSH sign-ins since the last one, the Pi's temperature, processor, memory and storage, its updates, and the honeypot's version number. **If it doesn't arrive, the Pi, its connection or email is down.**
 

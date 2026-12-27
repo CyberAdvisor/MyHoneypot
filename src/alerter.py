@@ -158,9 +158,8 @@ class Alerts:
             s["extra"] += 1
             return
         self.state["signins"][who] = {"extra": 0, "until": now + SIGN_IN_SECONDS}
-        self.report("SSH sign-in from {}", event["source"], "{} signed in to the Pi itself, not a decoy.",
-                    [layout.line("When", self.clock(event["time"])),
-                     layout.line("Account", event["username"]), layout.row("Key", event["key"])],
+        self.report("SSH sign-in from {}", event["source"], "{} signed in to the Pi itself, not a decoy.\n\n"
+                    + layout.line("When", self.clock(event["time"])), None,
                     ("If this was you, there is nothing to do.", "If not, unplug the Pi."), now)
 
     def tick(self, now):
@@ -205,7 +204,7 @@ class Alerts:
 
     def report(self, title, source, opening, did, steps, now):
         """Queue an email about one device. {} in `title` and `opening` becomes
-        its name or, without one, its address."""
+        its name or, without one, its address. `did` is None if `opening` says it all."""
         mac, name = self.state["macs"].get(source, ""), devices.name(source)
         who = name or source
         device = [layout.row("Device", f"{name} (a name it chose itself, so it can be faked)" if name
@@ -213,9 +212,10 @@ class Alerts:
                   layout.row("MAC address", mac or "not known"),
                   layout.row("Network", devices.network(source, self.networks)),
                   layout.row("Seen before", self.seen_before(source, mac, now))]
-        self.queue(title.format(who), layout.join(
-            [opening.format(who)], ["WHO", *device], ["WHAT IT DID", *did], layout.steps(steps)),
-            columns=True)
+        sections = [[opening.format(who)], ["WHO", *device]]
+        if did:
+            sections.append(["WHAT IT DID", *did])
+        self.queue(title.format(who), layout.join(*sections, layout.steps(steps)), columns=True)
 
     def seen_before(self, source, mac, now):
         """Whether it was in an earlier alert, by MAC unless that is the gateway's."""
