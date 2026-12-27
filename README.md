@@ -4,6 +4,10 @@
 
 My Honeypot is a device nobody has a reason to touch. It offers fake services and emails you when someone tries them, or scans it. It records each visitor's IP and MAC address, and any username and password they try.
 
+<img src="images/alert-email.png" alt="An alert email saying which device touched a decoy, what it did and what to do" width="620">
+
+*An alert email, with made-up details.*
+
 It is part of the "My" family of free utilities from [Michael Lines](https://michaellines.fyi/tools). Unlike most of the others, it is not a hosted web app: it runs on a Raspberry Pi of your own.
 
 ## Overview
