@@ -292,6 +292,12 @@ The last line should be `Email settings kept`. If it isn't, don't run this again
 
 `python3 -m unittest discover tests`
 
+## Getting help
+
+- Questions, tips and ideas: [r/My_Honeypot](https://www.reddit.com/r/My_Honeypot/) on Reddit.
+- Found a bug? [Open an issue](https://github.com/CyberAdvisor/MyHoneypot/issues) and say which version you have; it is at the top of the log page.
+- Before posting an email, log or screenshot, hide addresses, device names, usernames and passwords.
+
 ## Disclaimer
 
 Provided "as is", without warranty of any kind. My Honeypot changes the Pi's firewall and SSH settings, and stores whatever is typed into its decoys. Use it only on networks you own or have permission to monitor. See [DISCLAIMER.md](DISCLAIMER.md).
