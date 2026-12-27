@@ -1,0 +1,271 @@
+"""The viewer: a read-only page of what the honeypot has seen.
+
+It listens only inside the Pi itself, so it is reachable only through an SSH
+tunnel. Its one button, Clear log, only leaves a request: the alerter
+emails the log, and each part then erases its own. Everything an attacker typed
+is escaped, and the page is forbidden from running any script.
+"""
+import html
+import http.server
+import json
+import os
+import secrets
+import socket
+import time
+import urllib.parse
+from pathlib import Path
+
+import report
+from common import (CLEAR_REQUEST, CLEARED, STATE, VERSION, VIEWER_PORT, WRITERS, beat_age,
+                    log_path, newest_first, older, read_events, read_json, still_held, write_json)
+from report import NO_MAC
+
+LOGO = Path(__file__).resolve().parent / "logo.svg"     # install.sh puts it there
+ROWS = 200
+VISIT_GAP = 30 * 60         # seconds of quiet that end a visit
+CONFIRM_SECONDS = 600       # how long the confirmation page can be used
+LABELS = {"decoy": "Decoys", "scan": "Scan detection", "signin": "Sign-in watch", "alert": "Alerts"}
+STYLE = """body{font:15px system-ui,sans-serif;margin:2em auto;max-width:62em;padding:0 1em;
+color:#1c2430;background:#f6f7f9}h1{font-size:1.4em;margin:0}header{display:flex;align-items:center;gap:.7em}
+header img{border-radius:22%}h2{font-size:1.1em;margin-top:2em}
+table{border-collapse:collapse;width:100%;background:#fff}td,th{text-align:left;padding:.5em .7em;
+border-bottom:1px solid #e3e6ea;overflow-wrap:break-word;vertical-align:top}th{font-weight:600}
+form{margin:2em 0}button{font:inherit;padding:.4em .9em;margin-right:.7em}
+.ok{color:#176b3a}.bad{color:#b3261e;font-weight:600}
+@media(prefers-color-scheme:dark){body{color:#e4e7eb;background:#14181d}table{background:#1c2229}
+td,th{border-color:#303842}.ok{color:#6fcf97}.bad{color:#ff8a80}}"""
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+                               "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def all_events():
+    """Everything on record, newest first."""
+    return newest_first(event for writer in WRITERS
+                        for path in (older(log_path(writer)), log_path(writer))
+                        for event in read_events(path))
+
+
+def when(seconds):
+    return time.strftime("%b %d %H:%M:%S", time.localtime(seconds))
+
+
+def table(headings, rows):
+    if not rows:
+        return "<p>Nothing yet.</p>"
+    head = "".join(f"<th>{h}</th>" for h in headings)
+    body = "".join("<tr>" + "".join(f"<td>{html.escape(str(c))}</td>" for c in row) + "</tr>"
+                   for row in rows)
+    return f"<table><tr>{head}</tr>{body}</table>"
+
+
+def by_visit(events):
+    """One row per visit: first seen, last seen, count, and what it did.
+
+    A visit is one address's activity with no quiet spell longer than VISIT_GAP,
+    so old activity never appears beside the time of something new.
+    """
+    visits, latest = [], {}                         # latest: source -> its visit being filled
+    for event in events:                            # newest first
+        v = latest.get(event["source"])
+        if v is None or v["first"] - event["time"] > VISIT_GAP:
+            v = {"source": event["source"], "last": event["time"], "count": 0, "did": set(), "macs": set()}
+            latest[event["source"]] = v
+            visits.append(v)
+        v["first"] = event["time"]
+        v["count"] += event["count"] if event["kind"] == "skipped" else 1
+        v["did"].add(event.get("decoy") or report.name(event))
+        v["macs"].update(event["mac"].split(", ") if event["mac"] else ())
+    return [(v["source"], ", ".join(sorted(v["macs"])) or NO_MAC, v["count"], when(v["first"]),
+             when(v["last"]), ", ".join(sorted(v["did"]))) for v in visits[:ROWS]]
+
+
+def health():
+    lines = []
+    for name, label in LABELS.items():
+        age = beat_age(name)
+        good = age is not None and age < 120
+        lines.append((good, f"{label}: {'running' if good else 'STOPPED'}"))
+    status = read_json(STATE / "alert" / "status.json", {})
+    if status.get("last_error"):
+        moment, text = status["last_error"]
+        lines.append((False, f"Last email failed {when(moment)}: {text}"))
+    elif status.get("last_sent"):
+        lines.append((True, f"Last email sent {when(status['last_sent'])}"))
+    return "".join(status_line(*line) for line in lines)
+
+
+def status_line(good, text):
+    return f'<p class="{"ok" if good else "bad"}">{html.escape(text)}</p>'
+
+
+def clearing():
+    """How far "Clear log" has got: (phase, whether all is well, text), or None.
+
+    The phases are "waiting" for the email, "erasing", and "done".
+    """
+    wanted, done = read_json(CLEAR_REQUEST, {}), read_json(CLEARED, {})
+    if wanted.get("id") and wanted["id"] != done.get("id"):
+        age = beat_age("alert")
+        if age is None or age >= 120:
+            return "waiting", False, ("Clear log is waiting, because the Alerts part has stopped. "
+                                      "Restart the Pi. Nothing is erased yet.")
+        return "waiting", True, ("Clear log: waiting for the email with the log to be sent. Nothing is "
+                                 "erased until then. If this lasts, any problem is shown above.")
+    if not done:
+        return None
+    left = [LABELS[writer] for writer in WRITERS if still_held(writer, done)]
+    if not left:
+        return "done", True, f"Log cleared {when(done['time'])}"
+    if time.time() - done["time"] < 90:
+        return "erasing", True, "Clear log: the log was emailed, and is being erased."
+    return "erasing", False, (f"Part of the log is not erased yet: {', '.join(left)}. "
+                                "Restart the Pi, and it will be.")
+
+
+def document(body):
+    # The Apple Shortcut in README.md looks for exactly "<h1>My Honeypot</h1>". Ones made
+    # before 1.0.0 look for the old heading, kept in the comment.
+    return ("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>My Honeypot</title>"
+            "<meta name=\"viewport\" content=\"width=device-width\">"
+            "<link rel=\"stylesheet\" href=\"/style.css\"><link rel=\"icon\" href=\"/logo.svg\">"
+            "<header><img src=\"/logo.svg\" alt=\"\" width=\"44\" height=\"44\"><h1>My Honeypot</h1><!-- <h1>Honeypot</h1> -->"
+            f"<span>Version {VERSION}</span></header>{body}</html>")
+
+
+def page():
+    events = all_events()
+    recent = [(when(e["time"]), e["source"], e["mac"] or NO_MAC, report.name(e), report.describe(e))
+              for e in events[:ROWS]]
+    state = clearing()
+    phase = state[0] if state else "done"
+    button = {"done": "Clear log...", "waiting": "Keep the log..."}.get(phase)
+    return document(
+        health() + (status_line(*state[1:]) if state else "")
+        + "<h2>Visits</h2><p>One row per visit. A visit ends after "
+        + f"{VISIT_GAP // 60} minutes with no activity from that address.</p>"
+        + table(("Address", "MAC", "Events", "First seen", "Last seen", "What it did"), by_visit(events))
+        + "<h2>Recent events</h2>"
+        + table(("Time", "Address", "MAC", "Event", "Detail"), recent)
+        + (f'<form action="/clear"><button>{button}</button></form>' if events and button else ""))
+
+
+class Confirmation:
+    """The one-time code in the confirmation page's form. Another website open in
+    the same browser cannot read it, and so cannot press the button for you."""
+    code, until = None, 0
+
+    @classmethod
+    def new(cls):
+        cls.code, cls.until = secrets.token_urlsafe(24), time.monotonic() + CONFIRM_SECONDS
+        return cls.code
+
+    @classmethod
+    def accept(cls, code):
+        good = cls.code and time.monotonic() < cls.until and secrets.compare_digest(
+            cls.code.encode(), code.encode())
+        if good:
+            cls.code = None
+        return bool(good)
+
+
+def confirm_page():
+    state = clearing()
+    if state and state[0] == "waiting":
+        action, label = "keep", "Keep the log"
+        text = ("Clear log is waiting for its email to be sent. You can stop it now, and nothing will "
+                "be erased. If the email goes out first, the log is erased.")
+    else:
+        action, label = "erase", "Erase"
+        text = (f"This erases all {len(all_events())} events from the Pi, including recorded usernames "
+                "and passwords. It cannot be undone. The full log, passwords included, is emailed to "
+                "you first, and nothing is erased until that email is sent.")
+    return document(f'<h2>Clear log</h2><p>{text}</p><form method="post" action="/clear">'
+                    f'<input type="hidden" name="code" value="{Confirmation.new()}">'
+                    f'<button name="do" value="{action}">{label}</button> <a href="/">Cancel</a></form>')
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 10
+    server_version, sys_version = "viewer", ""
+    PAGES = {
+        "/": ("text/html; charset=utf-8", page),
+        "/clear": ("text/html; charset=utf-8", confirm_page),
+        "/style.css": ("text/css", lambda: STYLE),
+        "/logo.svg": ("image/svg+xml", LOGO.read_text),
+        "/events.json": ("application/json", lambda: json.dumps(all_events())),
+    }
+
+    def host_is_ours(self):
+        # Refuse other host names, so a hostile website open in the same browser
+        # cannot point its own name at the tunnel and use this page.
+        host = self.headers.get("Host", "").rsplit(":", 1)[0]
+        return host in ("localhost", "127.0.0.1")
+
+    def do_GET(self):
+        path = self.path.rstrip("?")                # a form without fields adds one
+        if not self.host_is_ours():
+            return self.send_error(403)
+        if path not in self.PAGES:
+            return self.send_error(404)
+        content_type, build = self.PAGES[path]
+        self.reply(200, content_type, build(), refresh=path == "/")
+
+    def do_POST(self):
+        length = self.headers.get("Content-Length", "")
+        if not self.host_is_ours() or self.path != "/clear" or not length.isdigit() or int(length) > 500:
+            return self.send_error(403)
+        form = urllib.parse.parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace"))
+        action = form.get("do", [""])[0]
+        if action not in ("erase", "keep") or not Confirmation.accept(form.get("code", [""])[0]):
+            return self.problem(403, "This confirmation was already used or is more than "
+                                f"{CONFIRM_SECONDS // 60} minutes old. Nothing was changed. "
+                                "Go back to the log and press the button again.")
+        try:
+            write_json(CLEAR_REQUEST, {"id": secrets.token_hex(8), "time": int(time.time())}
+                       if action == "erase" else {})
+        except OSError as error:
+            return self.problem(500, f"The Pi could not save your request ({error.strerror}). Nothing "
+                                "was changed. Restart the Pi and try again. If it happens again, its "
+                                "memory card may be full or failing.")
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def problem(self, code, text):
+        self.reply(code, "text/html; charset=utf-8", document(
+            f'<h2>Clear log</h2><p class="bad">{html.escape(text)}</p><p><a href="/">Back to the log</a></p>'))
+
+    def reply(self, code, content_type, text, refresh=False):
+        body = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if refresh:
+            state = clearing()
+            self.send_header("Refresh", "5" if state and state[0] != "done" else "30")
+        for name, value in HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", VIEWER_PORT), Handler,
+                                             bind_and_activate=False)
+    server.socket.close()
+    server.socket = socket.socket(fileno=3)         # the port systemd opened for us
+    assert int(os.environ["LISTEN_FDS"]) == 1
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

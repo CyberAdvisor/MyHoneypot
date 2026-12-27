@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>My Honeypot</title>
+  <!-- My-family logo: white line art on the family blue tile. A honey pot (rim and round body)
+       with honey dripping down from the rim. -->
+  <rect width="512" height="512" fill="#2F5DA8"/>
+  <g transform="translate(256 262) scale(0.82) translate(-256 -262)" fill="none" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="128" y="84" width="256" height="64" rx="32"/>
+    <path d="M152 148 C64 208 64 388 168 440 H344 C448 388 448 208 360 148"/>
+    <path d="M176 148 V236 a26 26 0 0 0 52 0 V216 a26 26 0 0 1 52 0 V300 a28 28 0 0 0 56 0 V148 Z" fill="#FFFFFF" stroke="none"/>
+  </g>
+</svg>

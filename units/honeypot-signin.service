@@ -1,0 +1,17 @@
+[Unit]
+Description=My Honeypot watch on real SSH sign-ins
+After=systemd-journald.service
+
+[Service]
+User=hp-signin
+# Allows reading the system log, and nothing else.
+SupplementaryGroups=systemd-journal
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/signinwatch.py
+StateDirectory=honeypot/signin
+StateDirectoryMode=0750
+RuntimeDirectory=honeypot-signin
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

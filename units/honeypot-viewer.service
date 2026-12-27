@@ -1,0 +1,17 @@
+[Unit]
+Description=My Honeypot web page
+Requires=honeypot-viewer.socket
+After=honeypot-viewer.socket
+
+[Service]
+User=hp-viewer
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/viewer.py
+# Holds only the request that "Clear log" leaves for the alerter.
+StateDirectory=honeypot/viewer
+StateDirectoryMode=0750
+CapabilityBoundingSet=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

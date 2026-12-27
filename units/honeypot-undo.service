@@ -1,0 +1,13 @@
+[Unit]
+Description=Undo a honeypot install that was never confirmed
+# The 10-minute timer is lost in a restart. This does its job at the next start.
+ConditionPathExists=/etc/honeypot/unconfirmed
+# The uninstaller changes SSH and the network, so let both start first.
+After=ssh.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/honeypot/uninstall.sh
+
+[Install]
+WantedBy=multi-user.target

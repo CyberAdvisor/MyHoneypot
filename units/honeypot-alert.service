@@ -1,0 +1,16 @@
+[Unit]
+Description=My Honeypot alerts
+Wants=network-online.target
+After=network-online.target honeypot-firewall.service
+
+[Service]
+User=hp-alert
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/alerter.py
+StateDirectory=honeypot/alert
+StateDirectoryMode=0750
+RuntimeDirectory=honeypot-alert
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

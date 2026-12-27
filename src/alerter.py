@@ -1,0 +1,398 @@
+"""The alerter: turns events into a few useful emails.
+
+Each source gets one alert when it touches a decoy and one if it scans. Anything
+further is held for a summary. Also sends the daily check-in, and warns if
+another part goes silent. Every sign-in to the Pi's real SSH is alerted too. All progress is saved, so a restart loses nothing.
+"""
+import io
+import json
+import os
+import time
+import zipfile
+from functools import partial
+
+import checkin
+import devices
+import layout
+import mail
+import report
+from common import (CLEAR_REQUEST, CLEARED, CONFIG, STATE, WRITERS, beat, beat_age,
+                    digest, log_path, newest_first, older, parse_events, read_json, write_json)
+
+GATHER_SECONDS = 10             # wait this long for every decoy touched, and the MAC
+FIRST_SUMMARY = 15 * 60         # then summaries, spaced further and further out
+LONGEST_SUMMARY = 4 * 3600
+ALERTS_PER_HOUR = 20
+SIGN_IN_SECONDS = 10 * 60      # repeats of one sign-in are gathered for this long
+MAX_SOURCES = 500
+MAX_QUEUE = 50
+SHOWN_PORTS = 12
+STEPS = ("If you know this device and were using it just then, an app on it may be looking "
+         "around the network. Watch for repeats.",
+         "If not, find it in UniFi, or your router, by its MAC or IP address, and block it.")
+TRUST = ("If you trust it and this keeps happening, add its IP address to ignore_sources. See "
+         "\"Settings\" in the README.")
+ZIP_BYTES = 1_000_000           # a longer log than this is sent compressed
+SILENT_SECONDS = 120            # a part is in trouble after this long
+
+
+class EventReader:
+    """Follows the event files, remembering its place in each."""
+
+    def __init__(self, places):
+        self.places = places                        # writer -> [file id, offset]
+
+    def new_events(self):
+        for writer in WRITERS:
+            current = log_path(writer)
+            file_id, offset = self.places.get(writer, [None, 0])
+            for path in (older(current), current):
+                try:
+                    with path.open("rb") as f:
+                        found = path.stat().st_ino
+                        if path != current and found != file_id:
+                            continue                # already finished with it
+                        f.seek(offset if found == file_id else 0)
+                        data = f.read()
+                        data = data[:data.rfind(b"\n") + 1]     # whole lines only
+                        end = (offset if found == file_id else 0) + len(data)
+                except FileNotFoundError:
+                    continue
+                self.places[writer] = [found, end]
+                for line in data.splitlines():
+                    try:
+                        yield json.loads(line)
+                    except ValueError:
+                        pass
+
+    def finished(self, writer):
+        """What has been read of each of a writer's files, so that a clearing
+        never erases an event before it could cause an alert."""
+        current = log_path(writer)
+        file_id, offset = self.places.get(writer, [None, 0])
+        parts = []
+        for path in (current, older(current)):
+            try:
+                with path.open("rb") as f:
+                    if os.fstat(f.fileno()).st_ino == file_id:
+                        parts.append(f.read(offset))
+                    elif parts:                     # older than the one being read
+                        parts.append(f.read())
+            except FileNotFoundError:
+                pass
+        return [part for part in parts if part.strip()]
+
+
+class Alerts:
+    """Decides what to send. `state` is plain data so it can be saved whole."""
+
+    def __init__(self, state, ignore=(), networks=None):
+        self.state, self.ignore = state, set(ignore)
+        self.networks = networks or {}              # your names for them
+        state.setdefault("sources", {})
+        state.setdefault("macs", {})                # source -> MAC address
+        state.setdefault("known", {})               # MAC or address -> when first alerted on
+        state.setdefault("known_since", time.time())
+        state.setdefault("queue", [])
+        state.setdefault("signins", {})             # recent real sign-ins
+        state.setdefault("hour", [0, 0])            # when it began, alerts so far
+        state.setdefault("tally", checkin.new_tally(time.time()))   # for the daily check-in
+
+    def handle(self, event, now):
+        source, kind = event["source"], event["kind"]
+        if "mac" in event:
+            macs = self.state["macs"]
+            macs.pop(source, None)                  # so that the newest is last
+            macs[source] = event["mac"]
+            if len(macs) > MAX_SOURCES:
+                del macs[next(iter(macs))]
+        if kind == "signin":
+            self.signed_in(event, now)
+            return
+        if source in self.ignore or kind == "probe":
+            return                                  # shown on the web page only
+        if kind == "login":                         # counted; what was typed is never emailed
+            if s := self.state["sources"].get(source):
+                s["logins"] = s.get("logins", 0) + 1
+            return
+        if kind == "flood":
+            self.alert("Scan flood", now, lambda: self.queue(
+                "Scan flood", "So many attempts are arriving that some scans may be missed for "
+                "the next hour."))
+            return
+        checkin.count_device(self.state["tally"], source,
+                             "port scan" if kind == "scan" else event.get("decoy"),
+                             event["count"] if kind == "skipped" else 1)
+        sources = self.state["sources"]
+        if source not in sources and len(sources) >= MAX_SOURCES:
+            source = "many addresses"
+        s = sources.setdefault(source, {"decoys": [], "send_at": None, "touched": False,
+                                        "scanned": False, "extra": 0, "wait": FIRST_SUMMARY,
+                                        "summary_at": now + FIRST_SUMMARY})
+        if kind == "connect" and not s["touched"]:
+            if event["decoy"] not in s["decoys"]:
+                s["decoys"].append(event["decoy"])
+            s["send_at"] = s["send_at"] or now + GATHER_SECONDS
+            s["first"] = s.get("first") or event["time"]
+        elif kind == "scan" and not s["scanned"]:
+            s["scanned"] = True
+            # Only a completed connection proves that an address is real.
+            did = [layout.line("When", self.clock(event["time"])),
+                   layout.row("Ports tried", f"{event['count']} or more: "
+                              + ", ".join(event["ports"][:SHOWN_PORTS]))]
+            if not s["decoys"]:
+                did.append(layout.row("Source", "unconfirmed: it never completed a connection, so "
+                                      "its address could be faked"))
+            self.alert("Port scan", now, lambda: self.report(
+                "Port scan by {}", source, "{} is looking for open ports on the Pi.", did, STEPS, now))
+        else:
+            s["extra"] += event["count"] if kind == "skipped" else 1
+
+    def signed_in(self, event, now):
+        """Alert on a real sign-in, whatever the ignore list or hourly limit say,
+        so that nobody can hide one behind a flood of other alerts."""
+        self.state["tally"]["signins"] += 1
+        who = f"{event['username']} from {self.who(event['source'])} using key {event['key']}"
+        s = self.state["signins"].get(who)
+        if s:
+            s["extra"] += 1
+            return
+        self.state["signins"][who] = {"extra": 0, "until": now + SIGN_IN_SECONDS}
+        self.report("SSH sign-in from {}", event["source"], "{} signed in to the Pi itself, not a decoy.",
+                    [layout.line("When", self.clock(event["time"])),
+                     layout.line("Account", event["username"]), layout.row("Key", event["key"])],
+                    ("If this was you, there is nothing to do.", "If not, unplug the Pi."), now)
+
+    def tick(self, now):
+        """Send whatever has come due."""
+        for who, s in list(self.state["signins"].items()):
+            if now >= s["until"]:
+                del self.state["signins"][who]
+                if s["extra"]:
+                    self.queue("More SSH sign-ins", f"{who} signed in to the Pi {s['extra']} "
+                               "more time(s) in the 10 minutes after the last alert.")
+        for source, s in list(self.state["sources"].items()):
+            if s["send_at"] and now >= s["send_at"]:
+                s["touched"], s["send_at"] = True, None
+                self.alert("Decoy touched", now, partial(self.touched, source, s, now))
+            if now >= s["summary_at"]:
+                if not s["extra"]:
+                    del self.state["sources"][source]       # quiet again
+                    continue
+                self.alert("Still active", now, partial(self.still_active, source, dict(s), now))
+                s["extra"] = 0
+                s["wait"] = min(s["wait"] * 2, LONGEST_SUMMARY)
+                s["summary_at"] = now + s["wait"]
+
+    def touched(self, source, s, now):
+        number = len(s["decoys"])
+        self.report("Decoy touched by {}", source,
+                    f"{{}} connected to {number} decoy{'' if number == 1 else 's'} on the Pi.",
+                    [layout.line("When", self.clock(s["first"])),
+                     layout.row("Decoys", ", ".join(s["decoys"])), self.sign_in_row(s)], STEPS, now)
+
+    def still_active(self, source, s, now):
+        did = [layout.line("More attempts", s["extra"], "since the last email about it")]
+        if s["decoys"]:
+            did += [layout.row("Decoys", ", ".join(s["decoys"])), self.sign_in_row(s)]
+        self.report("Still active: {}", source, "{} is still trying the Pi.", did, (*STEPS, TRUST), now)
+
+    @staticmethod
+    def sign_in_row(s):
+        number = s.get("logins", 0)
+        return layout.row("Sign-in tried", f"yes, {number} time{'' if number == 1 else 's'} (details on "
+                          "your web page)" if number else "not so far")
+
+    def report(self, title, source, opening, did, steps, now):
+        """Queue an email about one device. {} in `title` and `opening` becomes
+        its name or, without one, its address."""
+        mac, name = self.state["macs"].get(source, ""), devices.name(source)
+        who = name or source
+        device = [layout.row("Device", f"{name} (a name it chose itself, so it can be faked)" if name
+                             else "name not known"), layout.line("IP address", source),
+                  layout.row("MAC address", mac or "not known"),
+                  layout.row("Network", devices.network(source, self.networks)),
+                  layout.row("Seen before", self.seen_before(source, mac, now))]
+        self.queue(title.format(who), layout.join(
+            [opening.format(who)], ["WHO", *device], ["WHAT IT DID", *did], layout.steps(steps)),
+            columns=True)
+
+    def seen_before(self, source, mac, now):
+        """Whether it was in an earlier alert, by MAC unless that is the gateway's."""
+        def day(seconds):
+            return time.strftime("%b %-d, %Y", time.localtime(seconds))
+        known, key = self.state["known"], source if not mac or "gateway" in mac else mac
+        if key in known:
+            return f"yes, first on {day(known[key])}"
+        known[key] = now
+        if len(known) > MAX_SOURCES:
+            del known[next(iter(known))]
+        return f"no, first alert about it since {day(self.state['known_since'])}"
+
+    def who(self, source):
+        mac = self.state["macs"].get(source)
+        return f"{source}, MAC {mac}," if mac else source
+
+    def alert(self, title, now, send):
+        """Count an alert, and call `send` to queue it if within the hourly limit."""
+        started, count = self.state["hour"]
+        if not 0 <= now - started < 3600:
+            started, count = now, 0
+        count += 1
+        self.state["hour"] = [started, count]
+        checkin.count_alert(self.state["tally"], title)
+        if count <= ALERTS_PER_HOUR:
+            send()
+            return
+        self.state["tally"]["unsent"] += 1
+        if count == ALERTS_PER_HOUR + 1:
+            self.queue("Many alerts", "Alerts are paused for up to an hour. "
+                       "The web page has the full list.")
+
+    def queue(self, title, text, **options):
+        """`options` are passed on to mail.send()."""
+        del self.state["queue"][:-(MAX_QUEUE - 1)]          # drop the oldest
+        self.state["queue"].append({"title": title, "message": text, **options})
+
+    @staticmethod
+    def clock(seconds):
+        return time.strftime("%b %d %H:%M", time.localtime(seconds))
+
+
+class Health:
+    """Daily check-in, and a warning when a part stops reporting."""
+
+    def __init__(self, state, alerts, hour):
+        self.state, self.alerts, self.hour = state, alerts, hour
+        self.started = None
+        state.setdefault("down", [])
+        self.silent_since = {}
+
+    def check(self, ages, now, steady):
+        """`steady` is a clock that never jumps, unlike a Pi's after a reboot."""
+        if self.started is None:
+            self.started = steady
+        for name, age in ages.items():
+            if age is not None and age < SILENT_SECONDS:
+                self.silent_since.pop(name, None)
+                if name in self.state["down"]:
+                    self.state["down"].remove(name)
+                    self.alerts.queue("Recovered", f"The {name} part is working again.")
+            elif steady - self.silent_since.setdefault(name, steady) >= SILENT_SECONDS \
+                    and name not in self.state["down"]:
+                self.state["down"].append(name)
+                checkin.count_alert(self.state["tally"], "Part stopped")
+                self.alerts.queue("Part stopped", f"The {name} part has stopped. "
+                                  "Restarting the Pi usually fixes this.")
+        self.daily(now, steady - self.started)
+
+    def daily(self, now, running):
+        local = time.localtime(now)
+        today = time.strftime("%Y-%m-%d", local)
+        first_run = "checked_in" not in self.state
+        if first_run or (local.tm_hour >= self.hour and self.state["checked_in"] != today):
+            self.state["checked_in"] = today
+            title, text = checkin.compose(self.state["tally"], self.state["macs"],
+                                          self.state["down"], now, running)
+            self.alerts.queue(title, text, columns=True)
+            self.state["tally"] = checkin.new_tally(now, checkin.reading(checkin.processor))
+
+
+class Sender:
+    """Delivers the queue in order, backing off while the service is unreachable."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.delay, self.next_try = 0, 0
+        self.status = {"last_sent": None, "last_error": None}
+
+    def deliver(self, queue, steady):
+        while queue and steady >= self.next_try:
+            options = {k: v for k, v in queue[0].items() if k not in ("title", "message")}
+            if not self.send(steady, queue[0]["title"], queue[0]["message"], **options):
+                return
+            queue.pop(0)
+
+    def send(self, steady, *message, **options):
+        """Return True if it was sent. If not, note why and when to try again."""
+        try:
+            mail.send(self.settings, *message, **options)
+        except (OSError, ValueError) as error:
+            self.failed(steady, mail.explain(error))
+            return False
+        self.delay = 0
+        self.status.update(last_sent=int(time.time()), last_error=None)
+        return True
+
+    def failed(self, steady, why):
+        self.delay = min(max(self.delay * 2, 10), 600)
+        self.next_try = steady + self.delay
+        self.status["last_error"] = [int(time.time()), why]
+
+
+def clear_log(reader, sender, steady):
+    """If the web page asked for it, email the whole log, then have it erased.
+
+    The email is outside the hourly limit and cannot be turned off, so nobody
+    can clear the log unnoticed. Without it, nothing is erased.
+    """
+    wanted, done = read_json(CLEAR_REQUEST, {}).get("id"), read_json(CLEARED, {})
+    if not wanted or wanted == done.get("id") or steady < sender.next_try:
+        return
+    try:
+        write_json(CLEARED, done)       # if this cannot be saved, the email would go out repeatedly
+    except OSError as error:
+        sender.failed(steady, f"The Pi cannot save files ({error.strerror}), so the log was not "
+                              "cleared. Its memory card may be full or failing. Restart the Pi.")
+        return
+    parts = {writer: reader.finished(writer) for writer in WRITERS}
+    events = newest_first(parse_events(line for files in parts.values() for data in files
+                                       for line in data.splitlines()))
+    name = time.strftime("honeypot-log-%Y-%m-%d-%H%M.csv")
+    content = report.spreadsheet(events)
+    if len(content) > ZIP_BYTES:
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(name, content)
+        name, content = name + ".zip", packed.getvalue()
+    text = (f"{Alerts.clock(time.time())}: Clear log was used on your web page. All {len(events)} "
+            "events are attached, with any usernames and passwords typed into the decoys, and are "
+            "now being erased from the Pi. If this was not you, unplug the Pi.")
+    if sender.send(steady, "Log cleared", text, (name, content)) \
+            and read_json(CLEAR_REQUEST, {}).get("id") == wanted:       # not cancelled meanwhile
+        write_json(CLEARED, {"id": wanted, "time": int(time.time()), "sent": {
+            writer: [[len(data), digest(data)] for data in files] for writer, files in parts.items()}})
+
+
+def main():
+    config = read_json(CONFIG / "alert.json", None)
+    folder = STATE / "alert"
+    state = read_json(folder / "state.json", {})
+    reader = EventReader(state.setdefault("places", {}))
+    alerts = Alerts(state, config["ignore_sources"], config.get("networks"))
+    health = Health(state, alerts, config["check_in_hour"])
+    sender = Sender(config)
+    saved = saved_status = None
+    while True:
+        now, steady = time.time(), time.monotonic()
+        for event in reader.new_events():
+            alerts.handle(event, now)
+        alerts.tick(now)
+        health.check({name: beat_age(name) for name in WRITERS}, now, steady)
+        sender.deliver(state["queue"], steady)
+        if not state["queue"]:                      # alerts go first
+            clear_log(reader, sender, steady)
+        # Write only on change, to spare the SD card.
+        if (snapshot := json.dumps(state)) != saved:
+            write_json(folder / "state.json", state)
+            saved = snapshot
+        status = {**sender.status, "waiting": len(state["queue"])}
+        if status != saved_status:
+            write_json(folder / "status.json", status)
+            saved_status = status
+        beat("alert")
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

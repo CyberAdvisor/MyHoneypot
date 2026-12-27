@@ -1,0 +1,13 @@
+[Unit]
+Description=My Honeypot decoy ports
+# Never open the decoys without the firewall in place.
+Requires=honeypot-firewall.service
+After=honeypot-firewall.service
+
+[Socket]
+@PORTS@
+BindIPv6Only=both
+Backlog=256
+
+[Install]
+WantedBy=sockets.target

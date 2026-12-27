@@ -1,0 +1,18 @@
+[Unit]
+Description=My Honeypot scan detection
+Requires=honeypot-firewall.service
+After=honeypot-firewall.service
+
+[Service]
+User=hp-scan
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/scanwatch.py
+StateDirectory=honeypot/scan
+StateDirectoryMode=0750
+RuntimeDirectory=honeypot-scan
+# Reading the firewall's lists needs this one privilege.
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

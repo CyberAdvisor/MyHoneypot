@@ -1,0 +1,19 @@
+[Unit]
+Description=My Honeypot decoy
+Requires=honeypot-decoy.socket
+After=honeypot-decoy.socket
+
+[Service]
+User=hp-decoy
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/decoy.py
+StateDirectory=honeypot/decoy
+StateDirectoryMode=0750
+RuntimeDirectory=honeypot-decoy
+CapabilityBoundingSet=
+# An empty network: it can answer the connections it is handed, and nothing else.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target
