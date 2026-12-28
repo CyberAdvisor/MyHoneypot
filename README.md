@@ -4,9 +4,15 @@
 
 My Honeypot is a device nobody has a reason to touch. It offers fake services and emails you when someone tries them, or scans it. It records each visitor's IP and MAC address, and any username and password they try.
 
+**New in 1.1.0:** it can also list the devices on your networks, and email you when a new one appears. This is off until you turn it on: see [Device scanning](#device-scanning).
+
 <img src="images/alert-email.png" alt="An alert email saying which device touched a decoy, what it did and what to do" width="620">
 
 *An alert email, with made-up details.*
+
+<img src="images/devices-page.png" alt="The Devices page, listing new devices, possibly returning ones and known ones" width="620">
+
+*The Devices page, with made-up devices.*
 
 It is part of the "My" family of free utilities from [Michael Lines](https://michaellines.fyi/tools). Unlike most of the others, it is not a hosted web app: it runs on a Raspberry Pi of your own.
 
@@ -18,7 +24,7 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Your log:** a web page on the Pi that only you can open, through SSH
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
 - **Device list:** if you turn it on, the honeypot also lists the devices on your networks and emails you about new ones
-- **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see "Usage count"
+- **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see [Usage count](#usage-count)
 - **Version:** 1.1.0
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
