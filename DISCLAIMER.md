@@ -6,7 +6,7 @@ My Honeypot changes a Raspberry Pi's firewall, SSH, update and network settings.
 
 It invites attackers to connect. It is designed for the inside of a home network, not to be exposed to the internet. It cannot detect every intruder, and no alert does not mean that no one is there.
 
-It stores the addresses of the devices that connect to it, and any usernames and passwords typed into its decoys. Use it only on networks you own or have permission to monitor. You are responsible for following the laws that apply to you, including those on privacy and on recording communications.
+It stores the addresses of the devices that connect to it, and any usernames and passwords typed into its decoys. If you turn on device scanning, it also stores a list of the devices on your networks and when they were online. Unless you turn it off, once a week it sends its version number, and whether device scanning is on, to GoatCounter, a counting service, so that the author can see how many are in use. Use it only on networks you own or have permission to monitor. You are responsible for following the laws that apply to you, including those on privacy and on recording communications.
 
 By using this software, the user acknowledges that they have read and understood the limitations described in the documentation, including the README's Limits section, and accepts all risks associated with its use.
 

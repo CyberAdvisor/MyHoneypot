@@ -7,13 +7,17 @@ to the decoy. This program reads the list; it never touches network traffic.
 Its events also carry the source's MAC address. The decoy cannot see those, but
 every visit to a decoy is in the firewall's list too, so with_macs() in common.py
 can fill them in.
+
+It is the only part allowed to change the firewall, so it also opens it for device
+scanning and the usage count while you have them on, and shuts it when you don't.
 """
 import collections
 import json
+import pwd
 import subprocess
 import time
 
-from common import EventLog, beat, plain_address
+from common import SCAN_OPEN, SCANNING, EventLog, beat, may_count, plain_address, read_json
 
 SETS = ("seen4", "seen6")
 MAC_SETS = ("mac4", "mac6")
@@ -68,6 +72,27 @@ def port_order(port):
     return protocol, int(number)
 
 
+def set_gate(name, account, allowed):
+    """Put an account in one of the firewall's "may" sets, or empty it, if it isn't so already."""
+    def nft(*command):
+        return subprocess.run(["nft", *command], capture_output=True, check=True, timeout=30).stdout
+    rules = json.loads(nft("-j", "list", "set", "inet", "honeypot", name))["nftables"]
+    if any(item.get("set", {}).get("elem") for item in rules) != allowed:
+        if allowed:
+            nft("add", "element", "inet", "honeypot", name, f"{{ {pwd.getpwnam(account).pw_uid} }}")
+        else:
+            nft("flush", "set", "inet", "honeypot", name)
+
+
+def set_scanning(allowed):
+    """Open or shut the firewall for device scanning, which must know that it is open."""
+    if not allowed:
+        SCAN_OPEN.unlink(missing_ok=True)
+    set_gate("may_scan", "hp-inventory", allowed)
+    if allowed:
+        SCAN_OPEN.touch()
+
+
 class ScanFinder:
     """Compares each reading with the last and reports what is new."""
 
@@ -118,6 +143,8 @@ class ScanFinder:
 def main():
     finder, gateway = ScanFinder(EventLog("scan")), set()
     while True:
+        set_scanning(read_json(SCANNING, {}).get("on") is True)
+        set_gate("may_count", "hp-count", may_count())
         readings = [read_set(name) for name in SETS]
         # MAC addresses are read second, so every attempt already has one.
         finder.update({(plain_address(source), f"{protocol}/{port}")

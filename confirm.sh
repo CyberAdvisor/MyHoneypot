@@ -9,9 +9,10 @@ if [ -z "$(ss -Htn state established "sport = :$port")" ]; then
 fi
 systemctl enable --quiet honeypot-firewall.service honeypot-decoy.socket honeypot-viewer.socket \
 	honeypot-decoy.service honeypot-scan.service honeypot-signin.service honeypot-alert.service \
-	honeypot-viewer.service
+	honeypot-viewer.service honeypot-inventory.service honeypot-count.service
 systemctl stop honeypot-rollback.timer 2>/dev/null || true
 rm -f /etc/honeypot/unconfirmed
+rm -rf /root/honeypot-keep	# left by update.sh, in case the install was undone
 systemctl disable --quiet honeypot-undo.service
 sync	# so that pulling the plug now cannot bring the undo back
 echo "Confirmed. The honeypot is permanent and starts by itself after a reboot."

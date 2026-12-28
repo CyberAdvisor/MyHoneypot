@@ -17,7 +17,9 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Alerts:** by email, through your own mail account, with a daily check-in
 - **Your log:** a web page on the Pi that only you can open, through SSH
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
-- **Version:** 1.0.1
+- **Device list:** if you turn it on, the honeypot also lists the devices on your networks and emails you about new ones
+- **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see "Usage count"
+- **Version:** 1.1.0
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
 
@@ -32,6 +34,10 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 | `email_setup.py` | Asks for your email settings, tests them, and saves them. |
 | `viewer.py` | Your web page, with the Clear log button. Reachable only through an SSH tunnel. |
 | `devices.py` | Finds a device's name and network, for the emails. |
+| `sweep.py` | Device scanning: finds the devices on your networks. Off until you turn it on. |
+| `inventory.py` | The device list, and when to scan. |
+| `devicepage.py` | The Devices page. |
+| `counter.py` | The weekly usage count. Sends nothing while it is off. |
 | `report.py` | Puts events into words, for the page and the emailed log. |
 
 ## What triggers an alert
@@ -44,9 +50,11 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 | tries fewer ports than that | Shown on the web page only |
 | signs in to the Pi's real SSH, you included | "SSH sign-in", within seconds. The same user, address and key again within 10 minutes goes into one follow-up |
 
-"Decoy touched", "Port scan", "SSH sign-in" and the summaries say which device it was: its name if your gateway knows one, its IP and MAC address, its network, and whether it was in an earlier alert. Then comes what it did (for an SSH sign-in, only when), and what to do. They say if a sign-in was tried on a decoy, but never what was typed; that is on your web page.
+If you turn on device scanning, you also get "New device" when one appears, or "New or returning device" if it may be a phone, tablet or computer you already have. See "Device scanning".
 
-You also get "Daily check-in" once a day after 4:00. Its subject says "all well" or how many things need attention, and those come first, with what to do. Below are the alerts, devices and SSH sign-ins since the last one, the Pi's temperature, processor, memory and storage, its updates, and the honeypot's version number. **If it doesn't arrive, the Pi, its connection or email is down.**
+"Decoy touched", "Port scan", "SSH sign-in" and the summaries say which device it was: your name for it, or its own if your gateway knows one, its IP and MAC address, its network, and whether it was in an earlier alert. Then comes what it did (for an SSH sign-in, only when), and what to do. They say if a sign-in was tried on a decoy, but never what was typed; that is on your web page.
+
+You also get "Daily check-in" once a day after 4:00. Its subject says "all well" or how many things need attention, and those come first, with what to do. Below are the alerts, devices and SSH sign-ins since the last one, device scanning, the Pi's temperature, processor, memory and storage, its updates, and the honeypot's version number. **If it doesn't arrive, the Pi, its connection or email is down.**
 
 ## What it locks down
 
@@ -55,7 +63,7 @@ Installing also hardens the Pi. Uninstalling reverses all of this.
 | Change | Effect on you |
 |---|---|
 | System updates install themselves daily, Raspberry Pi's own packages included | The Pi never restarts by itself. The daily check-in says when a restart is needed |
-| The Pi may only look up names, keep time, get updates and send email | You cannot use it to reach your other devices or websites: `ping`, `curl`, `git` and `ssh` from the Pi are refused. Signing in to it, and copying files to it, still work |
+| The Pi may only look up names, keep time, get updates, send email and, unless you turn it off, send the weekly usage count | You cannot use it to reach your other devices or websites: `ping`, `curl`, `git` and `ssh` from the Pi are refused. Device scanning is the one exception, and only while you have it on: see that section. Signing in to it, and copying files to it, still work |
 | Bluetooth, Wi-Fi, printing, NFS file sharing and mobile modems are off | It must be connected by cable |
 | Network redirects are ignored, and kernel messages are hidden from ordinary accounts | `dmesg` needs `sudo` |
 
@@ -94,6 +102,8 @@ ssh -t pi@192.168.1.50 'cd honeypot && sudo ./install.sh --admin 192.168.1.0/24 
 cd ~/Downloads/honeypot
 ssh -t pi@192.168.1.50 'cd honeypot && sudo ./install.sh --admin 192.168.1.0/24'
 ```
+
+To install without the weekly usage count, add `--no-count` after `./install.sh`. See "Usage count".
 
 **4. Confirm within 10 minutes**, without restarting the Pi, or everything is undone automatically. This proves you can still get in.
 
@@ -189,6 +199,68 @@ ssh -t -p 22022 pi@192.168.1.50 'sudo apt update && sudo apt full-upgrade -y && 
 
 Wait 2 minutes, then run `./mac-test.sh pi@192.168.1.50` to check that everything came back.
 
+## Device scanning
+
+This lists the devices on the networks the Pi is on, and emails you when a new one appears. It works with any router. It is off until you turn it on.
+
+**Turn it on:** open your web page and press "Turn on..." beside "Device scanning: off". Choose when to scan, and press "Turn on". The first scan takes up to 2 minutes, and you are emailed the list.
+
+**When to scan:** every 15 minutes is best for prompt alerts. You can also choose every hour, or up to 12 set times a day. A device that comes and goes between two scans is missed. Change it under "Scan settings" on the Devices page.
+
+**Scan at once:** press "Scan Now" beside its status, and reload the page after a minute. New devices are emailed as usual, and the next regular scan follows from this one.
+
+**Turn it off:** press "Turn off..." beside its status. Your device list and names are kept.
+
+**What it does:** the Pi sends one empty packet to every address on its networks, and notes which answer. The firewall is shut to these packets until you turn scanning on, and again when you turn it off. Even while on, it lets through only this one kind, no further than your local network. A careful intruder could notice the scans.
+
+**Name your devices:** type a name beside a new device if you like, and press "Add to Known Devices". "Change Name" changes it later. Alerts use your name for it, which stays with the device when its IP address changes. "Known" is only your note: a known device that touches a decoy still alerts, because it may have been taken over.
+
+**Phones that look new again:** a device is recognized by its MAC address, never by its name, which can be faked. Phones, tablets and computers can change that address, and the Pi can't tell whether they are new. It lists them under "New or returning devices". To link one to the device you know, press "It is one of my known devices..." beside it, choose it, and press "This is the same device". To stop it, set the address to stay the same on your home network:
+
+- iPhone or iPad: Settings, Wi-Fi, the (i) beside your network, Private Wi-Fi Address, Fixed.
+- Mac: System Settings, Wi-Fi, Details beside your network, Private Wi-Fi Address, Fixed.
+- Android: nothing to change. It normally keeps the same address on each network.
+- Windows: Settings, Network & internet, Wi-Fi, your network's properties, Random hardware addresses: On, not Change daily.
+
+The device may show up there once more after you change this. Then assign it a fixed IP address in your router, often called a DHCP reservation, so it always has the same one in your alerts. On its own that is not enough, because the router ties it to the MAC address. A private address you gave no name is dropped from the list after 30 days unseen.
+
+**The honeypot itself** is outlined among your known devices, with its IP and MAC addresses, even while scanning is off. It is never reported as a new device.
+
+**To rename the honeypot,** follow "Installing a new version" below, and add `--name` and the new name after `./update.sh` in step 2. This is the name other devices see and the decoys use, so the page cannot change it. Your settings and device list are kept, but the history is cleared.
+
+**A device is missing?** It may be asleep or off. Guest Wi-Fi often hides its devices from each other, and so from the Pi. Devices behind some Wi-Fi extenders share the extender's MAC address, and show as one device with several addresses. Networks the Pi has not joined are not scanned: see "More than one network".
+
+**It says no device answered, or the firewall did not open.** Check the Pi's cable, then restart the Pi:
+
+```
+cd ~/Downloads/honeypot
+ssh -t -p 22022 pi@192.168.1.50 sudo reboot
+```
+
+If only one VLAN is named, check that the Pi's switch port still carries it, as in "More than one network".
+
+**The device list is full.** It holds 1,000. This is unusual at home, and can mean that something is inventing addresses. This erases the list, but not your names, and the next scan starts it again:
+
+```
+cd ~/Downloads/honeypot
+ssh -t -p 22022 pi@192.168.1.50 'sudo systemctl stop honeypot-inventory && sudo rm /var/lib/honeypot/inventory/devices.json && sudo systemctl start honeypot-inventory'
+```
+
+"Clear log" and installing a new version both keep the device list. Removing the honeypot erases it.
+
+## Usage count
+
+This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.1.0 it is one of these:
+
+- `https://mhp-count.goatcounter.com/count?p=/active/1.1.0/scanning-on` if device scanning is on
+- `https://mhp-count.goatcounter.com/count?p=/active/1.1.0/scanning-off` if it is off
+
+**What it says:** the version number, whether device scanning is on, and that a program on Linux is asking, which is the same for every Pi. There is no name, number or code that tells your honeypot from another, and nothing about your network, devices or alerts. GoatCounter, the service that counts, is reached from your internet (IP) address, as any website is, but says it does not store that. It may add one to the total for your country. See [GoatCounter's privacy policy](https://www.goatcounter.com/help/privacy).
+
+**Turn it off:** on your web page, press "Turn off..." beside "Usage count: on". Or add `--no-count` when you install or update. Nothing is sent while it is off, and the firewall is shut to it. The honeypot works the same either way.
+
+**When:** the first is sent a day after you install, update or turn it on, so there is time to say no. If a request fails, that week is skipped. It is on unless you turn it off, and a new version keeps your choice.
+
 ## The Apple Shortcut
 
 "My Honeypot log" connects to the Pi and opens your web page in one click, on a Mac. The connection closes itself after 30 minutes; run it again if the page stops refreshing. If something is wrong, it says what, and what to do. Each run signs in to the Pi, so it sends an "SSH sign-in" email.
@@ -249,7 +321,7 @@ A Mac whose key has a passphrase is refused, because the shortcut cannot ask for
 
 ## Installing a new version
 
-This keeps the email settings and `ignore_sources`. It clears the history and gives the Pi a new name. To keep the old one, add `--name` and that name after `./install.sh` in step 2.
+This keeps your settings, device list and device names. It clears the history and gives the Pi a new name. To keep the old one, add `--name` and that name after `./update.sh` in step 2.
 
 **1. Download the new version, as in install step 1, and copy it to the Pi.**
 
@@ -262,10 +334,10 @@ scp -P 22022 -r ./* pi@192.168.1.50:honeypot/
 
 ```
 cd ~/Downloads/honeypot
-ssh -t -p 22022 pi@192.168.1.50 'sudo sh -c "cp -p /etc/honeypot/alert.json /root/honeypot-alert.json && /opt/honeypot/uninstall.sh && cd /home/pi/honeypot && ./install.sh --admin 192.168.1.0/24 --vlan 20 && cat /root/honeypot-alert.json > /etc/honeypot/alert.json && rm /root/honeypot-alert.json && systemctl restart honeypot-alert && echo Email settings kept"'
+ssh -t -p 22022 pi@192.168.1.50 'cd honeypot && sudo ./update.sh --admin 192.168.1.0/24 --vlan 20'
 ```
 
-The last line should be `Email settings kept`. If it isn't, don't run this again: the settings are safe in `/root/honeypot-alert.json` on the Pi. Put the problem right, then install as in "Install" and run `sudo honeypot-email`.
+The last line should be `Settings and device list kept.` If it isn't, the reason is shown. Your settings are safe on the Pi: put the problem right, then run the same command again. If SSH is back on port 22 by then, leave out `-p 22022`.
 
 **3. Confirm within 10 minutes**, as in "Install", then run `./mac-test.sh pi@192.168.1.50`.
 
@@ -290,6 +362,10 @@ The last line should be `Email settings kept`. If it isn't, don't run this again
 - The Pi stores your app password, readable only by the alerter and an administrator of the Pi. It may also let its holder read that account's mail. If the Pi is ever broken into, cancel it with your email provider.
 - Alert emails hold the time, the device's name, IP and MAC address, its network, and what was touched. An intruder can choose an innocent-looking name.
 - To find a device's name, the Pi asks your gateway, or whichever name server your network uses. Some don't know any; the emails then say "name not known".
+- Device scanning finds IPv4 devices on the Pi's own networks only, and at most 1,024 addresses around the Pi on a very large one. The page says so.
+- Someone who copies the MAC address of a device on your list is taken for it.
+- The usage count looks up and contacts `mhp-count.goatcounter.com` once a week. Someone who can watch your network's traffic, and knows this code, could tell from it that you have a honeypot. Turn it off if that matters to you.
+- The device list is kept on the Pi, and shows which devices you own and when they were online.
 - The Pi should run nothing else. The firewall blocks everything but the decoys and your SSH.
 
 ## Tests of the code

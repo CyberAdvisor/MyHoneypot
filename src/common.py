@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-VERSION = "1.0.1"           # shown on the web page; CHANGELOG.md says what each one brought
+VERSION = "1.1.0"           # shown on the web page; CHANGELOG.md says what each one brought
 
 # The single list of decoy ports. configure.py builds the firewall and the
 # systemd socket from it, so the three can never disagree.
@@ -43,8 +43,18 @@ UPDATES = Path(os.environ.get("HP_UPDATES", "/var/lib/apt/periodic"))   # Debian
 CLEAR_REQUEST = STATE / "viewer" / "clear.json"     # {"id", "time"}, or {} if cancelled
 CLEARED = STATE / "alert" / "cleared.json"  # {"id", "time", "sent": {writer: [[size, digest]]}}
 
+# Device scanning has to wait for the firewall. The viewer saves your choice, the scan
+# watcher opens or shuts the firewall to match, and this file is there while it is open.
+SCANNING = STATE / "viewer" / "scanning.json"
+SCAN_OPEN = RUN / "honeypot-scan" / "device-scanning"
+
+COUNTING = STATE / "viewer" / "counting.json"       # {"on"}, once you have chosen
+
+NOT_SAVED = "Nothing was changed. Go back and try again."
+
 # Programs that write events, and so must be watched for silence.
 WRITERS = ("decoy", "scan", "signin")
+WATCHED = (*WRITERS, "inventory")
 MAC_DELAY = 15              # seconds; see with_macs()
 MAC_KEEP = 3600             # seconds; the firewall remembers a MAC this long too
 MAX_LOG_BYTES = 1_000_000   # per file; one older file is kept as well
@@ -198,3 +208,13 @@ def read_json(path, default):
         return json.loads(path.read_text())
     except (FileNotFoundError, ValueError):
         return default
+
+
+def may_count():
+    """Whether you allow the weekly usage count. A choice that cannot be read counts as no."""
+    try:
+        return json.loads(COUNTING.read_text())["on"] is True
+    except FileNotFoundError:
+        return True                 # never changed
+    except (OSError, ValueError, KeyError, TypeError):
+        return False

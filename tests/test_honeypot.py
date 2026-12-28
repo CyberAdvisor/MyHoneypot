@@ -25,9 +25,10 @@ TEMP = Path(tempfile.mkdtemp())
 os.environ.update(HP_STATE=str(TEMP / "state"), HP_RUN=str(TEMP / "run"))
 sys.path.insert(0, str(ROOT / "src"))
 
-import alerter, checkin, common, configure, decoy, devices, email_setup, mail, report, scanwatch, signinwatch, viewer  # noqa: E402
+import alerter, checkin, common, configure, counter, decoy, devicepage, devices, email_setup, inventory, mail, report  # noqa: E402
+import scanwatch, signinwatch, sweep, viewer  # noqa: E402
 
-for name in ("decoy", "scan", "signin", "alert", "viewer"):
+for name in ("decoy", "scan", "signin", "alert", "viewer", "inventory", "count"):
     (common.STATE / name).mkdir(parents=True)
     (common.RUN / f"honeypot-{name}").mkdir(parents=True)
 
@@ -562,7 +563,8 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(common.plain_address("fe80::1%eth0"), "fe80::1")
 
 
-class ClearLogTest(unittest.TestCase):
+class PageCase(unittest.TestCase):
+    """A running web page, and a log with two events."""
     @staticmethod
     def remove_files():
         for writer in common.WRITERS:
@@ -593,6 +595,8 @@ class ClearLogTest(unittest.TestCase):
         connection.close()
         return reply.status, text
 
+
+class ClearLogTest(PageCase):
     def test_page_shows_its_icon_and_version(self):
         with mock.patch.dict(viewer.Handler.PAGES, {
                 "/logo.svg": ("image/svg+xml", (ROOT / "images/logo.svg").read_text)}):
@@ -734,6 +738,464 @@ class ClearLogTest(unittest.TestCase):
         self.assertEqual((part.get_filename(), part.get_payload(decode=True)), ("log.csv", b"a,\xc3\xa9\r\n"))
 
 
+def forget_devices():
+    for path in (common.SCANNING, common.SCAN_OPEN, inventory.NOTES, inventory.FOUND):
+        path.unlink(missing_ok=True)
+
+
+PLUG, PHONE, PHONE2, ROUTER = "24:6f:28:00:00:83", "da:00:00:00:01:12", "f2:00:00:00:00:71", "00:11:22:00:00:01"
+
+
+class ScanTimesTest(unittest.TestCase):
+    def test_times_are_checked(self):
+        self.assertEqual(inventory.parse_times("20:00, 8:05 20:00"), ["08:05", "20:00"])
+        for bad in ("", "24:00", "8", "08:60", "8:00pm", "\u0668:00", ", ".join(f"{h}:00" for h in range(13))):
+            self.assertRaises(ValueError, inventory.parse_times, bad)
+
+    def test_next_scan(self):
+        def at(day, hour, minute=0):
+            return time.mktime((2026, 1, day, hour, minute, 0, 0, 0, -1))
+        chosen = {"on": True, "when": "15", "times": ["08:00", "20:00"], "turn": "a"}
+        done = {"turn": "a", "last": at(2, 9)}
+        self.assertIsNone(inventory.next_scan({**chosen, "on": False}, done, at(2, 9)))
+        self.assertEqual(inventory.next_scan(chosen, {}, 5), 5)                     # never scanned
+        self.assertEqual(inventory.next_scan(chosen, {**done, "turn": "b"}, 5), 5)  # just turned on
+        self.assertEqual(inventory.next_scan(chosen, done, at(2, 9, 1)), at(2, 9, 15))
+        self.assertEqual(inventory.next_scan(chosen, done, at(1, 9)), at(1, 9, 15))         # the clock was wrong
+        chosen["when"] = "times"
+        self.assertEqual(inventory.next_scan(chosen, done, at(2, 9, 1)), at(2, 20))
+        self.assertEqual(inventory.next_scan(chosen, {**done, "last": at(2, 20)}, at(2, 21)), at(3, 8))
+        self.assertEqual(inventory.next_scan(chosen, done, at(5, 0)), at(2, 20))            # missed, so due now
+
+
+class ScanNowTest(unittest.TestCase):
+    def test_scan_now_and_retries(self):
+        """sweep.main() for a few rounds, 5 seconds apart, with the scan itself replaced."""
+        chosen = {**inventory.UNSET, "on": True, "when": "60", "turn": "a"}
+        now = int(time.time())
+        finder = sweep.Finder({"turn": "a", "last": now, "problem": ""})
+        clock, scans, works = [1000], [], {"now": True}
+        steps = {2: lambda: chosen.update(now="x"), 5: lambda: (chosen.update(now="y"), works.update(now=False)),
+                 8: lambda: chosen.update(now="z")}
+
+        def fake_scan(finder, turn, now):
+            scans.append((len(rounds), chosen["now"]))
+            return works["now"]
+        rounds = []
+
+        def fake_sleep(seconds):
+            rounds.append(1)
+            clock[0] += seconds
+            steps.get(len(rounds), lambda: None)()
+            if len(rounds) == 75:
+                raise KeyboardInterrupt
+        gate = mock.Mock(exists=lambda: True)
+        with mock.patch.multiple(sweep, Finder=lambda data: finder, scan=fake_scan, networks=lambda: [],
+                                 beat=mock.Mock(), write_json=mock.Mock(), SCAN_OPEN=gate), \
+                mock.patch.object(inventory, "settings", lambda: dict(chosen)), \
+                mock.patch.object(sweep.time, "sleep", fake_sleep), \
+                mock.patch.object(sweep.time, "monotonic", lambda: clock[0]):
+            self.assertRaises(KeyboardInterrupt, sweep.main)
+        # Once for each press, at once even after a failure, then again 5 minutes after the last failure.
+        self.assertEqual(scans, [(2, "x"), (5, "y"), (8, "z"), (68, "z")])
+
+
+class DeviceListTest(unittest.TestCase):
+    """From a scan's answers to the list, the emails and the alerts."""
+
+    def setUp(self):
+        forget_devices()
+        self.addCleanup(forget_devices)
+        for patch in (mock.patch("sweep.maker", side_effect=lambda mac: "Espressif Inc." if mac == PLUG else ""),
+                      mock.patch("devices.name", return_value=None), mock.patch("devices.ip_json", return_value=[])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.alerts = alerter.Alerts({}, networks={"main": "Home", "20": "IoT"})
+        self.finder = sweep.Finder({})
+        common.write_json(common.SCANNING, {"on": True, "when": "15", "turn": "a"})
+
+    def scan(self, now, answers):
+        self.finder.scanned(answers, now)
+        common.write_json(inventory.FOUND, self.finder.data)
+        queue = self.alerts.state["queue"]
+        del queue[:]
+        self.alerts.scans(now)
+        self.alerts.scans(now)                                  # nothing is sent twice
+        return [(m["title"], m["message"]) for m in queue]
+
+    def press(self, **form):
+        devicepage.save(form)
+
+    def first_scan(self):
+        return self.scan(1000, {"": {ROUTER: ["192.168.1.1"], PHONE: ["192.168.1.64"]}, "20": {}})
+
+    def test_first_scan_then_new_devices(self):
+        (title, text), = self.first_scan()
+        self.assertEqual(title, "Device scanning started, 2 devices found")
+        self.assertRegex(text, r"HOME\n  192.168.1.1 .*\n  192.168.1.64 +name not known, private address")
+        self.assertEqual(self.scan(2000, {"": {ROUTER: ["192.168.1.1"]}}), [])       # absence is not news
+        self.assertEqual(self.scan(3000, {"": {PHONE: ["192.168.1.99"]}}), [])       # nor is a new IP address
+        (title, text), = self.scan(4000, {"20": {PLUG: ["192.168.20.83"]}})
+        self.assertIn("started, 1 device found", title)                             # this network's first scan
+        (title, text), = self.scan(5000, {"20": {"24:6f:28:00:00:84": ["192.168.20.9"]}})
+        self.assertEqual(title, "New device on IoT (VLAN 20)")
+        self.assertNotIn("Fixed", text)
+        self.assertEqual(self.alerts.state["tally"]["alerts"], {"New device": 1})
+        (title, text), = self.scan(6000, {"": {PHONE2: ["192.168.1.99"], "24:6f:28:00:00:85": ["192.168.1.8"]}})
+        self.assertEqual(title, "1 new and 1 new or returning devices")
+        self.assertRegex(" ".join(text.split()), r"IP last used by a device without a name \(MAC da:00:00:00:01:12\)")
+        self.assertIn("Fixed", text)
+        (title, text), = self.scan(7000, {"20": {"f2:00:00:00:00:72": ["192.168.20.10"]}})
+        self.assertEqual(title, "New or returning device on IoT (VLAN 20)")
+        self.assertRegex(text, r"MAC address +f2:00:00:00:00:72 \(private address\)")
+        (title, text), = self.scan(8000, {"20": {f"24:6f:28:00:00:9{n}": [f"192.168.20.3{n}"] for n in (1, 2)}})
+        self.assertEqual(title, "2 new devices")
+        self.assertNotIn("private", text)
+
+    def test_a_restart_or_reinstall_does_not_repeat_emails(self):
+        self.first_scan()
+        fresh = alerter.Alerts({})
+        fresh.scans(1001)
+        self.assertEqual(fresh.state["queue"], [])
+        self.finder = sweep.Finder({})                          # but a list that was lost is told again
+        self.assertIn("started", self.first_scan()[0][0])
+
+    def test_linking_a_changed_address(self):
+        self.first_scan()
+        self.press(do="known", mac=PHONE, label="Sam's <phone>")
+        self.scan(9000, {"": {PHONE2: ["192.168.1.71"], PLUG: ["192.168.1.72"]}})
+        self.assertRaises(devicepage.Wrong, self.press, do="same", mac=PHONE2, **{"as": PLUG})      # not known
+        self.assertRaises(devicepage.Wrong, self.press, do="same", mac=PHONE2, **{"as": PHONE2})
+        self.press(do="same", mac=PHONE2, **{"as": PHONE})
+        listed = inventory.listed(self.finder.data, common.read_json(inventory.NOTES, {}))
+        self.assertEqual(set(listed), {ROUTER, PHONE2, PLUG})
+        self.assertEqual((listed[PHONE2]["label"], listed[PHONE2]["first"], listed[PHONE2]["known"]),
+                         ("Sam's <phone>", 1000, True))
+        self.assertEqual(self.scan(9900, {"": {PHONE: ["192.168.1.64"]}}), [])       # it changed back
+        self.assertEqual(len(inventory.listed(self.finder.data, common.read_json(inventory.NOTES, {}))), 3)
+
+    def test_old_private_addresses_are_dropped(self):
+        self.first_scan()
+        self.scan(2000, {"": {PHONE2: ["192.168.1.71"]}})
+        self.press(do="known", mac=PHONE, label="Sam")
+        self.scan(2001 + sweep.FORGET_SECONDS, {"": {PLUG: ["192.168.1.72"]}})
+        self.assertEqual(set(self.finder.data["devices"]), {ROUTER, PHONE, PLUG})
+
+    def test_a_full_list(self):
+        with mock.patch("sweep.MAX_DEVICES", 2):
+            self.first_scan()
+            self.assertEqual(self.scan(2000, {"": {PLUG: ["192.168.1.72"]}}), [])
+        self.assertTrue(self.finder.data["full"])
+
+    def alert_about(self, source, mac, now=5000):
+        del self.alerts.state["queue"][:]
+        self.alerts.handle({"time": now, "kind": "scan", "source": source, "mac": mac, "count": 9, "ports": []}, now)
+        message, = self.alerts.state["queue"]
+        self.alerts.state["sources"].clear()
+        return message["title"], " ".join(message["message"].split())
+
+    def test_alerts_use_the_list(self):
+        self.assertNotIn("In your devices", self.alert_about("192.168.20.83", PLUG)[1])     # no list yet
+        self.scan(1000, {"20": {PLUG: ["192.168.20.83"]}})
+        self.press(do="known", mac=PLUG, label="Hall plug")
+        title, text = self.alert_about("192.168.20.83", PLUG)
+        self.assertEqual(title, "Port scan by Hall plug")
+        for expected in ("Hall plug (your name for it)", "Maker Espressif Inc.", "In your devices yes, a known device"):
+            self.assertIn(expected, text)
+        title, text = self.alert_about("192.168.20.83", PHONE)          # someone else on its IP address
+        self.assertEqual(title, "Port scan by 192.168.20.83")
+        self.assertIn("no. This IP address was last used by Hall plug, but the MAC is different", text)
+        self.assertIn("perhaps.", self.alert_about("192.168.20.83", ROUTER + " (gateway's)")[1])
+        self.assertIn("In your devices no Seen", self.alert_about("192.168.20.7", PHONE)[1])
+        common.write_json(common.SCANNING, {"on": False})
+        self.assertIn("Scanning is off, and the list is from", self.alert_about("192.168.20.83", PLUG)[1])
+
+    def test_visitors_join_the_list_without_a_second_email(self):
+        self.first_scan()
+        own = [{"vlan": "", "whole": sweep.ipaddress.ip_network("192.168.1.0/24")}]
+        event = {"time": 5000, "kind": "scan", "source": "192.168.1.72", "mac": PLUG}
+        self.assertFalse(self.finder.visited([{**event, "mac": ROUTER + " (gateway's)"},
+                                              {**event, "source": "10.9.9.9"}, {**event, "source": "many"}], own, 5000))
+        self.assertTrue(self.finder.visited([event], own, 5000))
+        common.write_json(inventory.FOUND, self.finder.data)
+        self.assertIn("In your devices no, it was added just now", self.alert_about("192.168.1.72", PLUG, 5010)[1])
+        self.assertEqual(self.scan(6000, {"": {PLUG: ["192.168.1.72"]}}), [])
+        flood = [{**event, "mac": f"24:6f:28:00:01:{i:02x}"} for i in range(50)]
+        self.finder.visited(flood, own, 6001)
+        self.assertLessEqual(len(self.finder.data["devices"]), 3 + sweep.VISITORS_PER_HOUR)
+
+    def test_check_in(self):
+        self.assertEqual(checkin.device_lines([], 0)[1], checkin.line("Scanning", "on, every 15 minutes"))
+        self.first_scan()
+        self.finder.data.update(problem="No device answered.", networks=[{"vlan": "", "whole": "10.0.0.0/8", "part": "10.0.0.0/22"}])
+        common.write_json(inventory.FOUND, self.finder.data)
+        problems = []
+        text = "\n".join(checkin.device_lines(problems, 1000))
+        self.assertRegex(text, r"2 answered\n.*On your list +2\n.*Not known yet +0\n.*Large network +10.0.0.0/8, of")
+        self.assertEqual(problems, ["Device scanning: No device answered."])
+        common.write_json(common.SCANNING, {"on": False})
+        self.assertEqual((checkin.device_lines(problems, 1000)[1], len(problems)), (checkin.line("Scanning", "off"), 1))
+
+
+class SweepTest(unittest.TestCase):
+    def setUp(self):
+        forget_devices()
+        self.addCleanup(forget_devices)
+
+    def test_networks(self):
+        def link(name, address, prefix):
+            return {"ifname": name, "address": "dc:a6:32:00:00:01", "addr_info": [
+                {"family": "inet", "local": address, "prefixlen": prefix, "scope": "global"},
+                {"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "link"}]}
+        links = [link("lo", "127.0.0.1", 8), link("eth0", "10.1.2.3", 8), link("docker0", "172.17.0.1", 16),
+                 link("hp-vlan20", "192.168.20.2", 24)]
+        with mock.patch("sweep.ip_json", side_effect=[[{"dev": "eth0"}], links]):
+            found = sweep.networks()
+        finder = sweep.Finder({})
+        self.assertEqual((finder.is_on(found), finder.is_on(found)), (True, False))
+        common.write_json(inventory.FOUND, finder.data)             # shown although scanning is off
+        page = devicepage.page([], "code")
+        self.assertRegex(page, "This honeypot</small></td><td>10.1.2.3<small>dc:a6:32:00:00:01<")
+        self.assertIn("<small>Also 192.168.20.2</small>", page)
+        self.assertIn("Known devices (1)", page)
+        self.assertEqual([(n["vlan"], str(n["part"])) for n in found], [("", "10.1.0.0/22"), ("20", "192.168.20.0/24")])
+
+    def test_an_address_that_changed_hands_is_asked_again(self):
+        network = {"device": "eth0", "own": "10.0.0.1", "part": sweep.ipaddress.ip_network("10.0.0.0/29")}
+        def entry(ip, mac, state):
+            return {"dst": ip, "lladdr": mac, "state": [state]}
+        sent = []
+        def table(*_):                      # 10.0.0.2 was the plug's; now the router has it
+            if sent.count("10.0.0.2") < 2:
+                return [entry("10.0.0.2", PLUG, "STALE"), entry("10.0.0.3", PHONE, "REACHABLE"), {"dst": "10.0.0.4"}]
+            return [entry("10.0.0.2", ROUTER, "REACHABLE"), entry("10.0.0.5", "01:00:5e:00:00:01", "REACHABLE")]
+        with mock.patch("sweep.ip_json", side_effect=table), mock.patch("time.sleep"), \
+                mock.patch("socket.socket") as s:
+            s.return_value.__enter__.return_value.sendto.side_effect = lambda _, to: sent.append(to[0])
+            self.assertEqual(sweep.ask(network), {PHONE: ["10.0.0.3"], ROUTER: ["10.0.0.2"]})
+        self.assertEqual(sorted(sent), [f"10.0.0.{n}" for n in (2, 2, 3, 4, 5, 6)])
+
+    def test_failures_are_explained(self):
+        own = [{"vlan": v, "own": "", "mac": "", "whole": "a", "part": "a"} for v in ("", "20")]
+        finder = sweep.Finder({})
+        for nets, answers, words in ((own, PermissionError(1, "Operation not permitted"), "could not send its scan (Oper"),
+                                     (own, [{}, {}], "No device answered the last scan. Check the Pi's network cable"),
+                                     ([], [], "no network address")):
+            with mock.patch("sweep.networks", return_value=nets), mock.patch("sweep.ask", side_effect=answers):
+                self.assertFalse(sweep.scan(finder, "a", 1000))
+            self.assertIn(words, finder.data["problem"])
+        self.assertEqual((finder.data["scan"], "turn" in finder.data), (0, False))
+        with mock.patch("sweep.networks", return_value=own), mock.patch("sweep.maker", return_value=""), \
+                mock.patch("sweep.ask", side_effect=[{ROUTER: ["192.168.1.1"]}, {}]), \
+                mock.patch("devices.name", return_value="gateway"), \
+                mock.patch("sweep.routers", return_value={"192.168.1.1"}):
+            self.assertTrue(sweep.scan(finder, "a", 1000))
+        router = {**finder.data["devices"][ROUTER], "mac": PHONE}       # many make their address up
+        self.assertEqual((router["router"], inventory.hidden(router)), (True, False))
+        self.assertIn("your router", inventory.maker(router))
+        self.assertIn("No device answered on VLAN 20", finder.data["problem"])
+        self.assertEqual(finder.data["devices"][ROUTER]["name"], "gateway")
+
+    def test_the_firewall_follows_the_switch(self):
+        ran, elements = [], []
+        def nft(command, **_):
+            ran.append(command[1])
+            if command[1] == "add":
+                elements.append(991)
+            if command[1] == "flush":
+                self.assertFalse(common.SCAN_OPEN.exists())     # scanning is told first
+                elements.clear()
+            return mock.Mock(stdout=json.dumps({"nftables": [{"metainfo": {}}, {"set": {"elem": elements}}
+                                                             if elements else {"set": {}}]}))
+        with mock.patch("subprocess.run", side_effect=nft), mock.patch("pwd.getpwnam"):
+            for allowed, commands in ((False, ["-j"]), (True, ["-j", "add"]), (True, ["-j"]), (False, ["-j", "flush"])):
+                del ran[:]
+                scanwatch.set_scanning(allowed)
+                self.assertEqual((ran, common.SCAN_OPEN.exists()), (commands, allowed))
+
+
+class DevicePageTest(PageCase):
+
+    def setUp(self):
+        super().setUp()
+        forget_devices()
+        self.addCleanup(forget_devices)
+        common.beat("inventory")
+
+    def send(self, **form):
+        return self.ask("POST", "/devices", viewer.urllib.parse.urlencode({"code": viewer.DEVICES_CODE, **form}))
+
+    def test_switch_and_times(self):
+        for path in ("/", "/devices"):              # the switch is beside the status on both pages
+            self.assertRegex(self.ask("GET", path)[1], 'Device scanning: off <a class="button" href="/scanning">')
+        self.assertIn("Turn on", self.ask("GET", "/scanning?")[1])
+        status, text = self.send(do="on", when="times", times="25:00<b>")
+        self.assertEqual(status, 400)
+        self.assertIn("Not saved. Enter 1 to 12 times", text)
+        self.assertIn("25:00&lt;b&gt;", text)
+        self.assertFalse(inventory.settings()["on"])
+        self.assertEqual(self.send(do="on", when="times", times="20:00,8:00")[0], 303)
+        chosen = inventory.settings()
+        self.assertEqual((chosen["on"], chosen["times"]), (True, ["08:00", "20:00"]))
+        self.assertIn("first scan is running", self.ask("GET", "/devices")[1])
+        self.assertEqual(self.send(do="save", when="60")[0], 303)
+        self.assertEqual((inventory.settings()["when"], inventory.settings()["turn"]), ("60", chosen["turn"]))
+        for path in ("/", "/devices"):
+            self.assertRegex(self.ask("GET", path)[1], 'Device scanning: on.* <a class="button" href="/scanning">Turn off')
+        self.assertIn("Your device list and names are kept", self.ask("GET", "/scanning")[1])
+        for path in ("/", "/devices"):              # the first scan is still to come
+            self.assertNotIn("Scan Now", self.ask("GET", path)[1])
+        now = int(time.time())
+        common.write_json(inventory.FOUND, {"turn": chosen["turn"], "last": now, "answered": 1, "devices": {}})
+        for path in ("/", "/devices"):
+            self.assertIn("Scan Now", self.ask("GET", path)[1])
+        self.assertEqual(self.send(do="scan")[0], 303)
+        pressed = inventory.settings()
+        self.assertTrue(pressed["now"])
+        self.send(do="scan")                        # pressed twice, scanned once
+        self.assertEqual(inventory.settings(), pressed)
+        page = self.ask("GET", "/devices")[1]
+        self.assertIn("Scanning now", page)
+        self.assertNotIn("Scan Now", page)
+        self.assertEqual(self.send(do="off")[0], 303)
+        self.assertNotIn("Scan Now", self.ask("GET", "/devices")[1])
+        self.assertEqual(self.send(do="scan")[0], 400)
+        self.assertFalse(inventory.settings()["on"])
+
+    def test_list_is_shown_and_escaped(self):
+        common.write_json(common.SCANNING, {"on": True, "when": "15", "turn": "a"})
+        now = int(time.time())
+        def device(ip, **more):
+            return {"places": [[ip, ""]], "first": now, "last": now, "name": "", "maker": "", **more}
+        common.write_json(inventory.FOUND, {
+            "turn": "a", "scan": 2, "last": now, "answered": 3, "problem": "", "networks": [
+                {"vlan": "", "whole": "192.168.1.0/24", "part": "192.168.1.0/24"}],
+            "devices": {ROUTER: device("192.168.1.1", baseline=True, name="gateway", router=True), PHONE: device("192.168.1.64"),
+                        PLUG: device("192.168.1.72", maker="<i>Evil", after=ROUTER)}})
+        self.assertEqual(self.send(do="known", mac=PHONE, label="<script>")[0], 303)
+        self.logs["scan"].write("scan", "192.168.1.64", count=9, ports=[], mac=PHONE)
+        page = self.ask("GET", "/devices")[1]
+        self.assertNotRegex(page, "<script|<i>")
+        for expected in ("last 7 days \\(1\\)", "Scanned the honeypot", "New devices \\(1\\)", "Known devices \\(1\\)",
+                         "last used by gateway", "Your router", "Networks covered"):
+            self.assertRegex(page, expected)
+        self.assertNotIn("one of my known devices", page)           # a fixed address is simply new
+        common.write_json(inventory.FOUND, {"scan": 2, "last": now, "answered": 2, "devices": {
+            PHONE2: device("192.168.1.71"), PLUG: device("192.168.1.72"), ROUTER: device("192.168.1.1", baseline=True)}})
+        page = self.ask("GET", "/devices")[1]
+        self.assertRegex(page, r"(?s)New devices \(1\).*New or returning devices \(1\).*Known devices \(1\)")
+        self.assertEqual(page.count("one of my known devices"), 1)
+        self.assertRegex(self.ask("GET", f"/device?{PHONE2}")[1], "(?s)To stop this happening again.*fixed IP address")
+        self.assertIn("This is the same device", self.ask("GET", f"/device?{PLUG}")[1])
+        self.assertIn("not on the list", self.ask("GET", "/device?%3Cb%3E")[1])
+        self.assertEqual(self.send(do="same", mac=PLUG, **{"as": ROUTER})[0], 303)
+        self.assertIn("New devices (0)", self.ask("GET", "/devices")[1])
+
+    def test_sorted_by_ip_address(self):
+        ips = ["192.168.1.100", "192.168.1.9", "192.168.20.2", "192.168.1.10"]
+        common.write_json(inventory.FOUND, {"scan": 1, "last": 5, "answered": 4, "networks": [
+            {"vlan": "", "own": "192.168.1.50", "mac": "dc:a6:32:00:00:01", "whole": "a", "part": "a"}], "devices": {
+            f"24:6f:28:00:00:0{n}": {"places": [[ip, ""]], "first": n, "last": 5, "name": "", "maker": "",
+                                     "baseline": True} for n, ip in enumerate(ips)}})
+        page = self.ask("GET", "/devices")[1]
+        self.assertEqual(re.findall(r"<td>(192[\d.]+)", page), ["192.168.1.9", "192.168.1.10", "192.168.1.50", "192.168.1.100", "192.168.20.2"])
+        self.assertIn("<th>Device Name</th>", page)
+        self.assertIn(">Change Name</a>", page)
+
+    def test_problems_and_forged_forms(self):
+        for body in ("do=on&when=15", "code=x&do=on&when=15", "code=%C3%A9&do=on&when=15"):
+            self.assertEqual(self.ask("POST", "/devices", body)[0], 403, body)
+        self.assertEqual(self.ask("POST", "/devices", f"code={viewer.DEVICES_CODE}&do=on&when=15", host="evil.example")[0], 403)
+        self.assertFalse(common.SCANNING.exists())
+        for form in ({"do": "x"}, {"do": "known", "mac": "x"}, {"do": "save", "when": "1"}):
+            self.assertEqual(self.send(**form)[0], 400)
+        with mock.patch("devicepage.write_json", side_effect=OSError(28, "No space left on device")):
+            status, text = self.send(do="on", when="15")
+        self.assertEqual(status, 500)
+        self.assertIn("No space left", text)
+        common.write_json(common.SCANNING, {"on": True, "when": "15", "turn": "a"})
+        common.write_json(inventory.FOUND, {"problem": sweep.NOT_OPEN})
+        self.assertIn(sweep.NOT_OPEN.replace("'", "&#x27;"), self.ask("GET", "/devices")[1])
+        with mock.patch("devicepage.beat_age", return_value=None):
+            self.assertIn("has STOPPED", self.ask("GET", "/devices")[1])
+
+
+class UsageCountTest(PageCase):
+    def setUp(self):
+        super().setUp()
+        for path in (common.COUNTING, counter.SENT):
+            path.unlink(missing_ok=True)
+            self.addCleanup(path.unlink, missing_ok=True)
+
+    def test_when_it_is_sent(self):
+        with mock.patch.object(counter, "send", return_value=True) as send:
+            def sent_at(now):
+                send.reset_mock()
+                counter.check(now)
+                return send.called
+            start = 1_800_000_000
+            self.assertFalse(sent_at(start))                            # a day to say no
+            self.assertFalse(sent_at(start + counter.DAY - 1))
+            self.assertTrue(sent_at(start + counter.DAY))
+            self.assertFalse(sent_at(start + counter.WEEK))
+            self.assertTrue(sent_at(start + counter.WEEK + counter.DAY))
+            last = common.read_json(counter.SENT, {})["last"]
+            send.return_value = False                                   # a failure is skipped, not repeated
+            self.assertTrue(sent_at(last + counter.WEEK))
+            self.assertFalse(sent_at(last + counter.WEEK + 60))
+            self.assertEqual(common.read_json(counter.SENT, {})["last"], last)
+            self.assertFalse(sent_at(5))                                # the clock went back, then right again
+            self.assertFalse(sent_at(5 + 60))
+            common.write_json(common.COUNTING, {"on": False})
+            self.assertFalse(sent_at(last + 9 * counter.WEEK))
+            common.write_json(common.COUNTING, {"on": True})            # turned on again: a day to change your mind
+            self.assertFalse(sent_at(last + 9 * counter.WEEK + 60))
+            with mock.patch.object(counter, "VERSION", "9.9.9"):        # an update waits a day too
+                self.assertFalse(sent_at(last + 10 * counter.WEEK))
+
+    def test_what_is_sent(self):
+        self.addCleanup(common.SCANNING.unlink, missing_ok=True)
+        for scanning in ("on", "off"):
+            common.write_json(common.SCANNING, {"on": scanning == "on"})
+            with mock.patch("urllib.request.urlopen") as ask:
+                self.assertTrue(counter.send())
+            request = ask.call_args[0][0]
+            self.assertEqual(request.full_url, "https://mhp-count.goatcounter.com/count?p=/active/"
+                                               f"{common.VERSION}/scanning-{scanning}")
+        self.assertEqual(request.header_items(), [("User-agent", f"mhp-count/{common.VERSION} (Linux)")])
+        self.assertIsNone(request.data)
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("no route")), mock.patch("builtins.print"):
+            self.assertFalse(counter.send())
+
+    def test_a_damaged_choice_means_no(self):
+        self.assertTrue(common.may_count())
+        for text in ("", "{", "[]", "{}", '{"on": 1}', '{"on": false}'):
+            common.COUNTING.write_text(text)
+            self.assertFalse(common.may_count(), text)
+
+    def test_the_switch(self):
+        def press(**form):
+            return self.ask("POST", "/count", viewer.urllib.parse.urlencode({"code": viewer.DEVICES_CODE, **form}))[0]
+        self.assertRegex(self.ask("GET", "/")[1], 'Usage count: on <a class="button" href="/count">Turn off')
+        page = self.ask("GET", "/count")[1]
+        for expected in (counter.address(), "No private data is collected", "not your IP address", f'href="{counter.PRIVACY}"'):
+            self.assertIn(expected, page)
+        self.assertEqual((press(code="x", do="off"), press(do="x")), (403, 400))
+        self.assertTrue(common.may_count())
+        self.assertEqual(press(do="off"), 303)
+        self.assertFalse(common.may_count())
+        self.assertRegex(self.ask("GET", "/")[1], 'Usage count: off <a class="button" href="/count">Turn on')
+        self.assertEqual(press(do="on"), 303)
+        self.assertTrue(common.may_count())
+
+    def test_the_installer_and_updater_know_it(self):
+        for script in ("install.sh", "update.sh"):
+            text = (ROOT / script).read_text()
+            self.assertIn("--no-count", text)
+            self.assertIn("viewer/" + common.COUNTING.name, text)
+            self.assertIn('{"on": false}', text)
+
+
 class ConfigureTest(unittest.TestCase):
     def test_lists_agree(self):
         names = {configure.make_persona()["name"] for _ in range(20)}
@@ -741,9 +1203,13 @@ class ConfigureTest(unittest.TestCase):
         self.assertEqual({configure.device_name(name) for name in names}, names)
         self.assertEqual(configure.make_persona("Mine")["name"], "Mine")
         configure.HERE = ROOT / "units"
-        rules = configure.firewall(configure.admin_network("192.168.1.5"), 22022, 990)
+        rules = configure.firewall(configure.admin_network("192.168.1.5"), 22022, 990, 991, 992)
         self.assertNotRegex(rules, "@[A-Z]")
         self.assertIn("meta skuid { root, 990 } tcp dport 587 accept", rules)
+        self.assertIn(f"meta skuid @may_scan ip ttl 1 udp dport {sweep.PORT} accept\n\t\tmeta skuid 991 drop", rules)
+        self.assertNotRegex(rules.split("set may_scan {")[1].split("}")[0], "elements")     # shut at every start
+        self.assertRegex(rules, r"(?s)@may_count ip daddr != \{ 10.*tcp dport 443 accept.*skuid 992 drop.*oif lo accept")
+        self.assertNotRegex(rules.split("set may_count {")[1].split("}")[0], "elements")
         self.assertIn("ip saddr 192.168.1.5/32 tcp dport 22022 accept", rules)
         self.assertEqual(rules.count(f"size {scanwatch.SET_SIZE}"), 6)
         self.assertEqual(configure.decoy_socket().count("ListenStream="), len(common.DECOYS))

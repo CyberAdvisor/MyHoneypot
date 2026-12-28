@@ -2,7 +2,8 @@
 
 Each source gets one alert when it touches a decoy and one if it scans. Anything
 further is held for a summary. Also sends the daily check-in, and warns if
-another part goes silent. Every sign-in to the Pi's real SSH is alerted too. All progress is saved, so a restart loses nothing.
+another part goes silent. New devices found by device scanning are emailed
+too. Every sign-in to the Pi's real SSH is alerted too. All progress is saved, so a restart loses nothing.
 """
 import io
 import json
@@ -13,10 +14,12 @@ from functools import partial
 
 import checkin
 import devices
+import inventory
 import layout
 import mail
 import report
-from common import (CLEAR_REQUEST, CLEARED, CONFIG, STATE, WRITERS, beat, beat_age,
+from common import (CLEAR_REQUEST, CLEARED, CONFIG, STATE, WATCHED, WRITERS, beat,
+                    beat_age,
                     digest, log_path, newest_first, older, parse_events, read_json, write_json)
 
 GATHER_SECONDS = 10             # wait this long for every decoy touched, and the MAC
@@ -29,9 +32,23 @@ MAX_QUEUE = 50
 SHOWN_PORTS = 12
 STEPS = ("If you know this device and were using it just then, an app on it may be looking "
          "around the network. Watch for repeats.",
-         "If not, find it in UniFi, or your router, by its MAC or IP address, and block it.")
+         "If not, find it in your router by its MAC or IP address, and block it.")
 TRUST = ("If you trust it and this keeps happening, add its IP address to ignore_sources. See "
          "\"Settings\" in the README.")
+NEW_STEPS = ("Did you or a guest just add or reset something? If so, this is probably it. Add it to "
+             "your known devices on the Devices page.",
+             "If not, find it in your router by its MAC or IP address, and block it. Then change your "
+             "Wi-Fi password.")
+PRIVATE_STEP = ("Phones, tablets and computers can change their private MAC address, and then look new. If it is one of "
+                "yours, press \"It is one of my known devices\" beside it on your Devices page. To stop "
+                "it on an iPhone or iPad: Settings, Wi-Fi, the (i) beside your network, Private Wi-Fi Address, Fixed.")
+FIRST_STEPS = ("Look for anything you don't recognize. Being on this list doesn't mean a device is safe, only "
+               "that it was there first.",
+               "Give the ones you know a name on your Devices page.",
+               "A device that was asleep or switched off is missing here, and will be reported as new when "
+               "it returns.")
+LISTED_NEW = 30                 # devices described in one email
+JUST_ADDED = 15 * 60            # a visitor this new to the list was not on it when it came
 ZIP_BYTES = 1_000_000           # a longer log than this is sent compressed
 SILENT_SECONDS = 120            # a part is in trouble after this long
 
@@ -96,6 +113,8 @@ class Alerts:
         state.setdefault("queue", [])
         state.setdefault("signins", {})             # recent real sign-ins
         state.setdefault("hour", [0, 0])            # when it began, alerts so far
+        data = inventory.found()                    # [which list, the last scan reported]
+        state.setdefault("scans", [data.get("id"), data.get("scan", 0)])
         state.setdefault("tally", checkin.new_tally(time.time()))   # for the daily check-in
 
     def handle(self, event, now):
@@ -206,16 +225,124 @@ class Alerts:
         """Queue an email about one device. {} in `title` and `opening` becomes
         its name or, without one, its address. `did` is None if `opening` says it all."""
         mac, name = self.state["macs"].get(source, ""), devices.name(source)
-        who = name or source
-        device = [layout.row("Device", f"{name} (a name it chose itself, so it can be faked)" if name
-                             else "name not known"), layout.line("IP address", source),
+        label, made_by, listing = self.on_the_list(source, mac, now)
+        who = label or name or source
+        device = [layout.row("Device", f"{label} (your name for it)" if label
+                             else f"{name} (a name it chose itself, so it can be faked)" if name
+                             else "name not known"), *made_by, layout.line("IP address", source),
                   layout.row("MAC address", mac or "not known"),
-                  layout.row("Network", devices.network(source, self.networks)),
+                  layout.row("Network", devices.network(source, self.networks)), *listing,
                   layout.row("Seen before", self.seen_before(source, mac, now))]
         sections = [[opening.format(who)], ["WHO", *device]]
         if did:
             sections.append(["WHAT IT DID", *did])
         self.queue(title.format(who), layout.join(*sections, layout.steps(steps)), columns=True)
+
+    @staticmethod
+    def on_the_list(source, mac, now):
+        """(your label, [its maker], [whether it is in your device list]) for one address.
+        Nothing is said if there is no list. Being on it never holds back an alert."""
+        data = inventory.found()
+        listed = inventory.listed(data, read_json(inventory.NOTES, {}))
+        if not listed:
+            return "", [], []
+        own_macs = [m for m in mac.split(", ") if m and "gateway" not in m]
+        device, match = inventory.find(listed, source, own_macs)
+        old = "" if inventory.settings()["on"] else \
+            f". Scanning is off, and the list is from {time.strftime('%b %-d', time.localtime(data.get('last', now)))}"
+        label, made_by = "", []
+        if match == "mac" and "scan" not in device and now - device["first"] < JUST_ADDED:
+            text, device = "no, it was added just now", None
+        elif match == "mac":
+            label = device["label"]
+            text = (f"yes, {'a known device' if device['known'] else 'but NOT a known device yet'}, first seen "
+                    f"{time.strftime('%b %-d', time.localtime(device['first']))}. A MAC address can be copied, "
+                    "so this is not proof")
+            if maker := inventory.maker(device):
+                made_by = [layout.row("Maker", maker)]
+        elif match == "ip" and own_macs:
+            text = f"no. This IP address was last used by {inventory.described(device)}, but the MAC is different"
+        elif match == "ip":
+            text = (f"perhaps. This IP address was last used by {inventory.described(device)}, but the visitor's "
+                    "own MAC is not known")
+        else:
+            text = "no"
+        return label, made_by, [layout.row("In your devices", text + old)]
+
+    def scans(self, now):
+        """Email what device scanning found since the last time: the devices there at a
+        network's first scan as one list, and new ones together in another email."""
+        data = inventory.found()
+        which, number = self.state["scans"]
+        if data.get("id") != which:
+            number = 0
+        if not data or data["scan"] == number and data["id"] == which:
+            return
+        self.state["scans"] = [data["id"], data["scan"]]
+        listed = inventory.listed(data, read_json(inventory.NOTES, {}))
+        fresh = [d | {"mac": mac} for mac, d in data["devices"].items() if d.get("scan", 0) > number]
+        first = [d for d in fresh if d.get("baseline")]
+        new = [d for d in fresh if not d.get("baseline")]
+        if first:
+            self.first_list(first)
+        if new:
+            checkin.count_alert(self.state["tally"], "New device")
+            self.new_devices(new, listed)
+
+    def first_list(self, found):
+        networks = {}
+        for device in found:
+            for ip, vlan in device["places"]:
+                networks.setdefault(vlan, []).append((ip, device))
+        sections = []
+        for vlan, members in sorted(networks.items()):
+            members.sort(key=lambda member: [int(part) for part in member[0].split(".")])
+            sections.append([inventory.network_name(vlan, self.networks).upper(), *(
+                layout.row(ip, ", ".join(filter(None, (
+                    d["name"] or "name not known",
+                    "your router" if d.get("router") else "private address" if inventory.hidden(d) else d["maker"]))))
+                for ip, d in members)])
+        number = f"{len(found)} device{'' if len(found) == 1 else 's'}"
+        self.queue(f"Device scanning started, {number} found", layout.join(
+            layout.paragraph("These devices answered the first scan. From now on, you get an email when a new "
+                             "one appears."), *sections, layout.steps(FIRST_STEPS)), columns=True)
+
+    def new_devices(self, new, listed):
+        details = []
+        for d in new[:LISTED_NEW]:
+            ip, vlan = d["places"][0]
+            after = listed.get(d.get("after")) or next(
+                (one for one in listed.values() if d.get("after") in one["macs"]), None)
+            made_by = inventory.maker(d) or "not known"
+            details.append(["WHO", layout.row("Device", d["name"] or "name not known"),
+                            layout.row("Maker", made_by), layout.line("IP address", ip),
+                            layout.line("MAC address", d["mac"], "(private address)" if inventory.hidden(d) else ""),
+                            layout.row("Network", inventory.network_name(vlan, self.networks)),
+                            layout.line("First seen", self.clock(d["first"]))]
+                           + ([layout.row("IP last used by", inventory.described(after))]
+                              if after else []))
+        d, network = new[0], inventory.network_name(new[0]["places"][0][1], self.networks)
+        unsure = sum(inventory.hidden(d) for d in new)      # may be a device you have, with a changed address
+        sure = len(new) - unsure
+        if len(new) > 1:
+            title = " and ".join(filter(None, (
+                f"{sure} new" if sure else "", f"{unsure} new or returning" if unsure else ""))) + " devices"
+            opening = f"{len(new)} addresses not seen before are on your network." + (
+                f" {unsure} of them {'is a' if unsure == 1 else 'are'} private MAC address{'' if unsure == 1 else 'es'}, so may "
+                "be a device you already have." if unsure else "")
+        elif details[0][-1].startswith("  IP last used"):
+            title = f"New MAC address on an IP used before, {d['places'][0][0]}"
+            opening = "A device not seen before is using an IP address that another one used last."
+        else:
+            title = f"New device on {network}" + (f", made by {d['maker']}" if d["maker"] else "")
+            if unsure:
+                title = f"New or returning device on {network}"
+            opening = ("A device has joined with a private MAC address not seen before. It may be new, or a phone, "
+                       "tablet or computer you already have." if unsure else "A device not seen before has joined your network.")
+        if len(new) > LISTED_NEW:
+            details.append([f"And {len(new) - LISTED_NEW} more, on your Devices page."])
+        steps = NEW_STEPS + ((PRIVATE_STEP,) if any(inventory.hidden(d) for d in new) else ())
+        self.queue(title, layout.join(layout.paragraph(opening), *details, layout.steps(steps)), columns=True)
 
     def seen_before(self, source, mac, now):
         """Whether it was in an earlier alert, by MAC unless that is the gateway's."""
@@ -378,7 +505,8 @@ def main():
         for event in reader.new_events():
             alerts.handle(event, now)
         alerts.tick(now)
-        health.check({name: beat_age(name) for name in WRITERS}, now, steady)
+        alerts.scans(now)
+        health.check({name: beat_age(name) for name in WATCHED}, now, steady)
         sender.deliver(state["queue"], steady)
         if not state["queue"]:                      # alerts go first
             clear_log(reader, sender, steady)
@@ -386,7 +514,8 @@ def main():
         if (snapshot := json.dumps(state)) != saved:
             write_json(folder / "state.json", state)
             saved = snapshot
-        status = {**sender.status, "waiting": len(state["queue"])}
+        status = {**sender.status, "waiting": len(state["queue"]),
+                  "networks": alerts.networks}      # for the Devices page, which cannot read the settings
         if status != saved_status:
             write_json(folder / "status.json", status)
             saved_status = status

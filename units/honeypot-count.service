@@ -1,0 +1,15 @@
+[Unit]
+Description=My Honeypot usage count
+Requires=honeypot-firewall.service
+After=honeypot-firewall.service
+
+[Service]
+User=hp-count
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/counter.py
+StateDirectory=honeypot/count
+StateDirectoryMode=0750
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

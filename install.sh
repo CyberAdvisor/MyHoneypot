@@ -1,12 +1,13 @@
 #!/bin/bash
 # Installs the honeypot. See README.md.
 #
-#   sudo ./install.sh --admin ADDRESS [--vlan NUMBER]... [--name NAME] [--ssh-port NUMBER] [--check]
+#   sudo ./install.sh --admin ADDRESS [--vlan NUMBER]... [--name NAME] [--ssh-port NUMBER] [--no-count] [--check]
 #
 # --admin     the address (or small network) SSH will be allowed from
 # --vlan      also join this tagged network; repeat it for each one
 # --name      what the decoy and the Pi are called (default: a random name)
 # --ssh-port  where your real SSH moves to (default 22022)
+# --no-count  don't send the weekly usage count (see README.md)
 # --check     look for problems and change nothing
 #
 # Everything is undone after 10 minutes, or at the next restart if that comes
@@ -14,10 +15,11 @@
 set -Eeuo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-ADMIN='' VLANS='' NAME='' SSH_PORT=22022 CHECK_ONLY=no
+ADMIN='' VLANS='' NAME='' SSH_PORT=22022 COUNT=yes CHECK_ONLY=no
 SERVICES=(honeypot-firewall.service honeypot-decoy.socket honeypot-viewer.socket
           honeypot-decoy.service honeypot-scan.service honeypot-signin.service
-          honeypot-alert.service honeypot-viewer.service)
+          honeypot-alert.service honeypot-viewer.service honeypot-inventory.service
+          honeypot-count.service)
 # Turned off if present, because a honeypot on a cable needs none of them:
 # Bluetooth, Wi-Fi, printing, network file sharing (NFS) and mobile modems.
 UNUSED=(bluetooth.service wpa_supplicant.service cups.service cups.socket cups.path
@@ -35,6 +37,7 @@ while [ $# -gt 0 ]; do
 				--ssh-port) SSH_PORT=$2 ;;
 			esac
 			shift 2 ;;
+		--no-count) COUNT=no; shift ;;
 		--check) CHECK_ONLY=yes; shift ;;
 		*) echo "Unknown option: $1"; exit 2 ;;
 	esac
@@ -66,6 +69,9 @@ version_at_least() { [ "$(printf '%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]
 systemd_ok() { version_at_least "$(systemctl --version | awk 'NR==1 {print $2}')" 247; }
 python_ok() { python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))'; }
 answers_ok() { python3 -EsB src/configure.py --admin "$ADMIN" --ssh-port "$SSH_PORT" ${NAME:+--name "$NAME"}; }
+rules_ok() {	# without nftables yet, this is checked while installing
+	! command -v nft || python3 -EsB src/configure.py --admin "$ADMIN" --ssh-port "$SSH_PORT" --show-firewall | nft -c -f -
+}
 vlans_ok() {	# each a number in range, and none given twice
 	local vlan
 	for vlan in $VLANS; do [[ $vlan =~ ^[1-9][0-9]{0,3}$ ]] && ((vlan <= 4094)) || return 1; done
@@ -102,6 +108,7 @@ need "SSH uses standard settings, with no custom port" sshd_ok
 need "SSH runs as the usual ssh service" ssh_service_ok
 need "the decoy ports are free" ports_free
 need "the nftables firewall is available" nft_ok
+need "the system accepts the firewall rules" rules_ok
 need "no ufw, firewalld or Docker is running" no_other_firewall
 need "the honeypot is not already installed" not_installed
 need "the Pi is connected by cable, not Wi-Fi" cable_ok
@@ -140,7 +147,7 @@ trap undo ERR INT TERM
 
 echo "Installing..."
 groupadd --system honeypot
-for name in decoy scan signin alert viewer; do
+for name in decoy scan signin alert viewer inventory count; do
 	useradd --system --gid honeypot --no-create-home --home-dir /nonexistent \
 		--shell /usr/sbin/nologin "hp-$name"
 done
@@ -153,12 +160,14 @@ chmod 755 /opt/honeypot/email_setup.py
 ln -s /opt/honeypot/email_setup.py /usr/local/sbin/honeypot-email
 
 install -m 644 units/*.service units/honeypot-viewer.socket /etc/systemd/system/
-for name in decoy scan signin alert viewer; do
+for name in decoy scan signin alert viewer inventory count; do
 	install -D -m 644 units/hardening.conf "/etc/systemd/system/honeypot-$name.service.d/hardening.conf"
 done
 
 python3 -EsB /opt/honeypot/configure.py --admin "$ADMIN" --ssh-port "$SSH_PORT" ${NAME:+--name "$NAME"} \
-	--alerter-id "$(id -u hp-alert)" --etc /etc/honeypot --units /etc/systemd/system
+	--alerter-id "$(id -u hp-alert)" --inventory-id "$(id -u hp-inventory)" \
+	--counter-id "$(id -u hp-count)" \
+	--etc /etc/honeypot --units /etc/systemd/system
 chmod 640 /etc/honeypot/*
 chown root:honeypot /etc/honeypot/persona.json
 # Only the alerter may read the mail password. Its group is shared, so it owns the file.
@@ -240,6 +249,10 @@ for unit in "${SERVICES[@]}"; do
 	systemctl is-active --quiet "$unit" || { echo "$unit did not start."; false; }
 done
 
+if [ $COUNT = no ]; then	# in time: the first count would not go out for a day
+	echo '{"on": false}' | install -m 640 -o hp-viewer -g honeypot /dev/stdin /var/lib/honeypot/viewer/counting.json
+fi
+
 echo "Checking that updates and email can get out through the new firewall..."
 refresh_updates || { echo "The update servers can no longer be reached."; false; }
 setpriv --reuid=hp-alert --regid=honeypot --clear-groups python3 -EsB /opt/honeypot/mail.py ||
@@ -253,5 +266,11 @@ echo "Name:        $name (was $(cat /etc/honeypot/previous-hostname))"
 echo "Addresses:   $(ip -4 -o addr show scope global | awk '{sub("/.*", "", $4); printf "%s (%s)  ", $4, $2}')"
 echo "SSH port:    $SSH_PORT, only from $ADMIN"
 echo
+if [ $COUNT = yes ]; then
+	echo "Once a week, starting tomorrow, the honeypot tells its author that it is running. It sends its"
+	echo "version number and whether device scanning is on, and nothing else. To turn this off, use"
+	echo "\"Usage count\" on your web page."
+	echo
+fi
 echo "Keep this window open. In a NEW window, sign in on port $SSH_PORT and run: sudo honeypot-confirm"
 echo "After that, run this there to get alerts by email: sudo honeypot-email"

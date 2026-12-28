@@ -14,6 +14,10 @@ def row(label, text):
     return "\n".join([line(label, first), *(" " * 21 + part for part in rest)])
 
 
+def paragraph(text):
+    return textwrap.wrap(text, WIDTH)
+
+
 def steps(texts):
     """WHAT TO DO, numbered. A line break in a step is kept, for a command."""
     lines = ["WHAT TO DO"]

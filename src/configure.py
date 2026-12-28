@@ -25,16 +25,19 @@ def make_persona(name=None):
     }
 
 
-def firewall(admin, ssh_port, alerter_id):
+def firewall(admin, ssh_port, alerter_id, inventory_id, counter_id):
     values = {
         "ADMIN_FAMILY": "ip" if admin.version == 4 else "ip6",
         "ADMIN": str(admin),
         "SSH_PORT": str(ssh_port),
         "DECOY_PORTS": ", ".join(map(str, DECOYS)),
         "ALERTER_ID": str(alerter_id),
+        "INVENTORY_ID": str(inventory_id),
+        "COUNTER_ID": str(counter_id),
         "MAIL_PORT": str(MAIL_PORT),
     }
-    template = (HERE / "firewall.nft").read_text()
+    installed = HERE / "firewall.nft"
+    template = (installed if installed.exists() else HERE.parent / "units" / "firewall.nft").read_text()
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m[1]], template)
 
 
@@ -69,9 +72,15 @@ def main():
     parser.add_argument("--ssh-port", required=True, type=port_number)
     parser.add_argument("--name", type=device_name, help="omit for a random one")
     parser.add_argument("--alerter-id", type=int, default=0)
+    parser.add_argument("--inventory-id", type=int, default=0)
+    parser.add_argument("--counter-id", type=int, default=0)
+    parser.add_argument("--show-firewall", action="store_true", help="print the rules, for a check")
     parser.add_argument("--etc", type=Path, help="omit to only check the answers")
     parser.add_argument("--units", type=Path)
     args = parser.parse_args()
+    rules = firewall(args.admin, args.ssh_port, args.alerter_id, args.inventory_id, args.counter_id)
+    if args.show_firewall:
+        print(rules)
     if not args.etc:
         return
     (args.etc / "persona.json").write_text(json.dumps(make_persona(args.name), indent=2) + "\n")
@@ -85,7 +94,7 @@ def main():
         "ignore_sources": [],
         "networks": {},             # your names for them, such as {"main": "Home", "20": "IoT"}
     }, indent=2) + "\n")
-    (args.etc / "firewall.nft").write_text(firewall(args.admin, args.ssh_port, args.alerter_id))
+    (args.etc / "firewall.nft").write_text(rules)
     (args.units / "honeypot-decoy.socket").write_text(decoy_socket())
 
 

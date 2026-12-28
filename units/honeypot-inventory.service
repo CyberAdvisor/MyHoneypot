@@ -1,0 +1,16 @@
+[Unit]
+Description=My Honeypot device scanning
+Requires=honeypot-firewall.service
+After=honeypot-firewall.service
+
+[Service]
+User=hp-inventory
+ExecStart=/usr/bin/python3 -EsB /opt/honeypot/sweep.py
+StateDirectory=honeypot/inventory
+StateDirectoryMode=0750
+RuntimeDirectory=honeypot-inventory
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

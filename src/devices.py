@@ -5,6 +5,7 @@ import socket
 import subprocess
 import time
 
+from inventory import network_name
 from scanwatch import ip_json
 
 SLOW_SECONDS = 3            # a name server this slow is not asked again for a while
@@ -49,7 +50,5 @@ def network(source, names):
         for own in link.get("addr_info", []):
             if ip in ipaddress.ip_network(f"{own['local']}/{own['prefixlen']}", strict=False):
                 _, tagged, vlan = link["ifname"].partition("hp-vlan")
-                if not tagged:
-                    return names.get("main") or "the Pi's main network"
-                return f"{names[vlan]} (VLAN {vlan})" if names.get(vlan) else f"VLAN {vlan}"
+                return network_name(vlan if tagged else "", names)
     return "another one, reached through your gateway"

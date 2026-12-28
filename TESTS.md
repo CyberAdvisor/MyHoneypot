@@ -48,7 +48,7 @@ cd ~/Downloads/honeypot
 ssh -N -L 8080:127.0.0.1:8080 -p 22022 pi@192.168.1.50
 ```
 
-It prints nothing and keeps running. Open http://localhost:8080 in your browser. You should see Decoys, Scan detection, Sign-in watch and Alerts all "running", and your test events, with the made-up username and password from test 1. Press Control-C in Terminal when finished.
+It prints nothing and keeps running. Open http://localhost:8080 in your browser. You should see Decoys, Scan detection, Sign-in watch and Alerts all "running", Device scanning "off" unless you turned it on, and your test events, with the made-up username and password from test 1. Press Control-C in Terminal when finished.
 
 **As expected / Skip**
 
@@ -98,5 +98,19 @@ nc -z -G 3 192.168.20.X 21
 ```
 
 It should say `succeeded`, and an alert should name the Mac's address on that network. Then rejoin your normal Wi-Fi.
+
+**As expected / Skip**
+
+## 7. Device scanning (only if you want to use it)
+
+Open your web page as in test 3. Press "Turn on..." beside "Device scanning: off", then "Turn on". Within 2 minutes the Devices page should list your devices, and **Device scanning started** should arrive by email.
+
+Then turn off Wi-Fi on a phone that is not on the list, turn it on again, and wait for the next scan. **New or returning device** should arrive (**New device** if the phone's private address is off). A phone already on the list causes no email.
+
+**As expected / Skip**
+
+## 8. Usage count
+
+On your web page, press "Turn off..." beside "Usage count: on", then "Turn off". It should say **Usage count: off**. If you want to be counted, turn it on again the same way.
 
 **As expected / Skip**

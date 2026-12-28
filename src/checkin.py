@@ -8,8 +8,9 @@ import time
 from pathlib import Path
 
 import devices
+import inventory
 import layout
-from common import RUN, STATE, UPDATES, VERSION
+from common import RUN, STATE, UPDATES, VERSION, read_json
 from layout import line
 
 PROC = Path("/proc")
@@ -170,6 +171,25 @@ def honeypot_lines(tally, macs):
     return lines + [line("SSH sign-ins", tally["signins"])]
 
 
+def device_lines(problems, now):
+    """Device scanning, and a problem with it if there is one."""
+    chosen, data = inventory.settings(), inventory.found()
+    if not chosen["on"]:
+        return ["DEVICE SCANNING", line("Scanning", "off")]
+    lines = ["DEVICE SCANNING", layout.row("Scanning", f"on, {inventory.schedule(chosen)}")]
+    if data.get("last"):
+        lines.append(line("Last scan", f"{moment(data['last'], now)}, {data['answered']} answered"))
+    listed = inventory.listed(data, read_json(inventory.NOTES, {}))
+    lines.append(line("On your list", len(listed)))
+    lines.append(line("Not known yet", sum(not d["known"] for d in listed.values())))
+    for n in data.get("networks", []):
+        if n["part"] != n["whole"]:
+            lines.append(layout.row("Large network", f"{n['whole']}, of which only {n['part']} is scanned"))
+    if data.get("problem"):
+        problems.append(f"Device scanning: {data['problem']}")
+    return lines
+
+
 def pi_lines(tally, problems):
     """The Pi's own figures. Adds to `problems` whatever needs attention."""
     lines = ["RASPBERRY PI"]
@@ -224,6 +244,7 @@ def compose(tally, macs, down, now, running):
     problems = [f"The {name} part has stopped. Restarting the Pi usually fixes this. Sign in to "
                 "it and run:\nsudo reboot" for name in down]
     pi = pi_lines(tally, problems)
+    scanning = device_lines(problems, now)
     problems += update_notes(now, running)
     if problems:
         number = len(problems)
@@ -234,5 +255,5 @@ def compose(tally, macs, down, now, running):
         title = f"all well, {alerts or 'no'} alert{'' if alerts == 1 else 's'}"
         top = ["Everything is working."]
     return f"Daily check-in: {title}", layout.join(
-        top, honeypot_lines(tally, macs), pi, update_lines(tally, now),
+        top, honeypot_lines(tally, macs), scanning, pi, update_lines(tally, now),
         [f"My Honeypot, version {VERSION}"])

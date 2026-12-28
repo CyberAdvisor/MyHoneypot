@@ -6,10 +6,10 @@ main() {	# read whole before running, because it deletes its own file
 	[ "$(id -u)" = 0 ] || { echo "Run this with sudo."; exit 1; }
 	systemctl stop honeypot-rollback.timer 2>/dev/null
 	systemctl disable --now honeypot-{decoy,viewer}.socket \
-		honeypot-{decoy,scan,signin,alert,viewer,firewall}.service 2>/dev/null
+		honeypot-{decoy,scan,signin,alert,viewer,inventory,count,firewall}.service 2>/dev/null
 	nft delete table inet honeypot 2>/dev/null
 	rm -rf /etc/systemd/system/honeypot-{decoy,viewer}.socket \
-		/etc/systemd/system/honeypot-{decoy,scan,signin,alert,viewer,firewall}.service{,.d}
+		/etc/systemd/system/honeypot-{decoy,scan,signin,alert,viewer,inventory,count,firewall}.service{,.d}
 	systemctl daemon-reload
 
 	if [ -e /etc/ssh/sshd_config.d/00-honeypot.conf ]; then
@@ -35,7 +35,7 @@ main() {	# read whole before running, because it deletes its own file
 	rm -f /etc/sysctl.d/90-honeypot.conf
 	[ -e /etc/honeypot/previous-sysctl.conf ] && sysctl -q -p /etc/honeypot/previous-sysctl.conf
 
-	for name in decoy scan signin alert viewer; do userdel "hp-$name" 2>/dev/null; done
+	for name in decoy scan signin alert viewer inventory count; do userdel "hp-$name" 2>/dev/null; done
 	groupdel honeypot 2>/dev/null
 	rm -rf /var/lib/honeypot /usr/local/sbin/honeypot-{confirm,email} /etc/honeypot /opt/honeypot
 	# Last, so that an interrupted undo is finished at the next start. Not --now:
