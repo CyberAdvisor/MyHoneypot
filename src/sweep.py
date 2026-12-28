@@ -116,7 +116,7 @@ class Finder:
     def __init__(self, data, notes=lambda: read_json(inventory.NOTES, {})):
         self.data, self.notes = data, notes
         data.setdefault("id", secrets.token_hex(8))     # a list started afresh gets another
-        data.setdefault("scan", 0)                      # how many scans have worked
+        data.setdefault("scan", 0)                      # goes up whenever there may be news for the alerter
         data.setdefault("started", [])                  # networks that had their first scan
         data.setdefault("devices", {})
         data.setdefault("problem", "")
@@ -161,9 +161,9 @@ class Finder:
         self.data.update(last=now, answered=len(places))
 
     def visited(self, events, own, now):
-        """Add devices that touched the honeypot before any scan found them. The alert
-        about that covers them, so they have no scan number and cause no email."""
-        recent = sum(1 for d in self.data["devices"].values() if "scan" not in d and now - d["first"] < 3600)
+        """Add devices that touched the honeypot before any scan found them. They are
+        emailed as new like any other, because not every touch causes an alert."""
+        recent = sum(1 for d in self.data["devices"].values() if "visited" in d and now - d["first"] < 3600)
         added = False
         for event in events:
             mac = event.get("mac", "")          # a marked or listed-together one does not fit
@@ -174,8 +174,9 @@ class Finder:
             except ValueError:
                 continue
             vlan = next((n["vlan"] for n in own if ip.version == 4 and ip in n["whole"]), None)
-            if vlan is not None and self.add(mac, [[str(ip), vlan]], now):
+            if vlan is not None and self.add(mac, [[str(ip), vlan]], now, scan=self.data["scan"] + 1, visited=True):
                 recent, added = recent + 1, True
+        self.data["scan"] += added
         return added
 
     def forget(self, now):

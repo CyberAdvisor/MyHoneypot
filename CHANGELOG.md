@@ -4,6 +4,22 @@ All notable changes to My Honeypot are documented here.
 
 ---
 
+## [1.1.1] — 2026-12-28
+
+From a security review of version 1.1.0.
+
+### Fixed
+- A new device that tried the Pi's ports before a scan found it could join the device list without a "new device" email. Now every new device is emailed.
+
+### Security
+- Anything in a log that is not a proper event is skipped, and you are emailed about it. Before, a decoy that had been broken into could stop all alerts this way.
+- The decoys can no longer read the device list, the settings from your web page, or the logs of the other parts.
+- The "Scan flood" email also comes when invented MAC addresses fill the firewall's list of them.
+- The installer stops if another firewall would load at startup and erase the honeypot's.
+
+### Changed
+- The README says what is off while an update runs.
+
 ## [1.1.0] — 2026-12-28
 
 ### Added

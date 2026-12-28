@@ -25,7 +25,7 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
 - **Device list:** if you turn it on, the honeypot also lists the devices on your networks and emails you about new ones
 - **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see [Usage count](#usage-count)
-- **Version:** 1.1.0
+- **Version:** 1.1.1
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
 
@@ -101,6 +101,8 @@ cd ~/Downloads
 scp -r honeypot pi@192.168.1.50:
 ssh -t pi@192.168.1.50 'cd honeypot && sudo ./install.sh --admin 192.168.1.0/24 --check'
 ```
+
+If it says another firewall loads at startup, that one would erase the honeypot's rules. Turn it off, unless you need it, with the command shown, and check again.
 
 **3. Install.** This covers the network the Pi is plugged into. For others too, see "More than one network".
 
@@ -187,6 +189,8 @@ ssh -t -p 22022 pi@192.168.1.50 sudo reboot
 
 If the next check-in still says so, another program on the Pi is using it. The honeypot's own parts are each limited to 256 MB.
 
+**"Damaged log" email.** Something in one part's log could not be read, and was skipped. After a power cut or with full storage, this is normal. Otherwise someone may have broken into that part: unplug the Pi, and set it up again on a newly written memory card.
+
 **A figure says "not available"?** The Pi did not provide it. Restart the Pi as above. If it is still missing the next day, that system or model doesn't offer it; the rest of the check-in is still right.
 
 **Remove it**, including its history, and return SSH to port 22:
@@ -214,6 +218,8 @@ This lists the devices on the networks the Pi is on, and emails you when a new o
 **When to scan:** every 15 minutes is best for prompt alerts. You can also choose every hour, or up to 12 set times a day. A device that comes and goes between two scans is missed. Change it under "Scan settings" on the Devices page.
 
 **Scan at once:** press "Scan Now" beside its status, and reload the page after a minute. New devices are emailed as usual, and the next regular scan follows from this one.
+
+A new device that tries the Pi's ports before a scan finds it is emailed as new at once. If it touches a decoy or scans the ports, you get that alert too.
 
 **Turn it off:** press "Turn off..." beside its status. Your device list and names are kept.
 
@@ -256,10 +262,10 @@ ssh -t -p 22022 pi@192.168.1.50 'sudo systemctl stop honeypot-inventory && sudo 
 
 ## Usage count
 
-This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.1.0 it is one of these:
+This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.1.1 it is one of these:
 
-- `https://mhp-count.goatcounter.com/count?p=/active/1.1.0/scanning-on` if device scanning is on
-- `https://mhp-count.goatcounter.com/count?p=/active/1.1.0/scanning-off` if it is off
+- `https://mhp-count.goatcounter.com/count?p=/active/1.1.1/scanning-on` if device scanning is on
+- `https://mhp-count.goatcounter.com/count?p=/active/1.1.1/scanning-off` if it is off
 
 **What it says:** the version number, whether device scanning is on, and that a program on Linux is asking, which is the same for every Pi. There is no name, number or code that tells your honeypot from another, and nothing about your network, devices or alerts. GoatCounter, the service that counts, is reached from your internet (IP) address, as any website is, but says it does not store that. It may add one to the total for your country. See [GoatCounter's privacy policy](https://www.goatcounter.com/help/privacy).
 
@@ -344,6 +350,8 @@ ssh -t -p 22022 pi@192.168.1.50 'cd honeypot && sudo ./update.sh --admin 192.168
 ```
 
 The last line should be `Settings and device list kept.` If it isn't, the reason is shown. Your settings are safe on the Pi: put the problem right, then run the same command again. If SSH is back on port 22 by then, leave out `-p 22022`.
+
+While it runs, for a few minutes, the old version is gone: no firewall, decoys or alerts, and SSH is back on port 22 with the settings it had before. So don't leave it half done.
 
 **3. Confirm within 10 minutes**, as in "Install", then run `./mac-test.sh pi@192.168.1.50`.
 

@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-VERSION = "1.1.0"           # shown on the web page; CHANGELOG.md says what each one brought
+VERSION = "1.1.1"           # shown on the web page; CHANGELOG.md says what each one brought
 
 # The single list of decoy ports. configure.py builds the firewall and the
 # systemd socket from it, so the three can never disagree.
@@ -55,6 +55,20 @@ NOT_SAVED = "Nothing was changed. Go back and try again."
 # Programs that write events, and so must be watched for silence.
 WRITERS = ("decoy", "scan", "signin")
 WATCHED = (*WRITERS, "inventory")
+
+# What each kind of event must hold, and which of the writers writes it.
+KINDS = {
+    "connect": ("decoy", {"decoy"}),
+    "login": ("decoy", {"decoy", "username"}),
+    "skipped": ("decoy", {"count"}),
+    "probe": ("scan", {"count", "ports"}),
+    "scan": ("scan", {"count", "ports"}),
+    "flood": ("scan", set()),
+    "signin": ("signin", {"username", "key"}),
+}
+NUMBERS = {"time", "count"}
+TEXTS = {"source", "decoy", "username", "password", "key", "mac"}
+MAX_TEXT = 300              # longer than any real one
 MAC_DELAY = 15              # seconds; see with_macs()
 MAC_KEEP = 3600             # seconds; the firewall remembers a MAC this long too
 MAX_LOG_BYTES = 1_000_000   # per file; one older file is kept as well
@@ -131,27 +145,45 @@ def still_held(writer, cleared):
                 with path.open("rb") as f:
                     if digest(f.read(size)) == expected:
                         found.append((path, size))
-            except FileNotFoundError:
+            except OSError:
                 pass
     return found
 
 
-def parse_events(lines):
-    """Every complete, valid event in some lines of a log."""
-    events = []
-    for line in lines:
-        try:
-            events.append(json.loads(line))
-        except ValueError:
-            pass   # erased, still being written, or damaged by power loss
-    return events
+def parse_event(line, writer):
+    """The event in one line of a writer's log, or None if it is not a proper one.
+
+    The decoy may have been broken into, and then its log can hold anything. So
+    whatever could stop the program reading it, or pass for another part's event,
+    is turned down here.
+    """
+    def is_text(value):
+        return isinstance(value, str) and len(value) <= MAX_TEXT and value.isprintable()
+
+    try:
+        event = json.loads(line)
+        written_by, needed = KINDS[event["kind"]]
+    except (ValueError, RecursionError, LookupError, TypeError):
+        return None
+    good = (written_by == writer and event.keys() >= needed | {"time", "source"}
+            and all(type(event[f]) is int and 0 <= event[f] < 1 << 32 for f in NUMBERS & event.keys())
+            and all(is_text(event[f]) for f in TEXTS & event.keys())
+            and isinstance(event.get("ports", []), list) and all(map(is_text, event.get("ports", []))))
+    return event if good else None
+
+
+def parse_events(lines, writer):
+    """Every proper event in some lines of a log. The others were erased, are still
+    being written, or are damaged."""
+    return [event for line in lines if (event := parse_event(line, writer))]
 
 
 def read_events(path):
+    """Every proper event in a file named by log_path() or older()."""
     try:
-        with path.open() as f:
-            return parse_events(f)
-    except FileNotFoundError:
+        with path.open(errors="replace") as f:
+            return parse_events(f, path.parent.name)
+    except OSError:
         return []
 
 
@@ -196,9 +228,11 @@ def beat_age(name):
         return None
 
 
-def write_json(path, data):
-    """Replace a small file in one step, so readers never see half of it."""
+def write_json(path, data, private=False):
+    """Replace a small file in one step, so readers never see half of it. The other
+    parts cannot read a `private` one."""
     temporary = path.with_name(path.name + ".new")
+    temporary.touch(0o600 if private else 0o640)
     temporary.write_text(json.dumps(data))
     temporary.replace(path)
 

@@ -11,12 +11,13 @@ cd "$(dirname "$(readlink -f "$0")")"
 KEEP=/root/honeypot-keep
 STATE=/var/lib/honeypot
 
-# Wrong options and unusable firewall rules are caught before the old version is removed. The other checks cannot
+# Wrong options, unusable firewall rules and another firewall are caught before the old version is removed. The other checks cannot
 # pass while it is installed; install.sh makes them again.
 checks=$(./install.sh "$@" --check) || true
-if [[ $checks != *"Checking this device:"* ]] || grep -E 'PROBLEM  (--admin|each --vlan|the system accepts)' <<<"$checks"; then
+if [[ $checks != *"Checking this device:"* ]] || grep -E 'PROBLEM  (--admin|each --vlan|the system accepts|no ufw|no other firewall)' <<<"$checks"; then
 	echo "${checks%%Checking*}"
-	echo "Check the options you gave. If they are right, this version does not suit the Pi's system."
+	echo "Check the options you gave, and turn off any other firewall named above. If neither is the cause,"
+	echo "this version does not suit the Pi's system."
 	echo "Nothing was changed."
 	exit 1
 fi

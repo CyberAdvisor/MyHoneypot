@@ -182,7 +182,7 @@ class ScanTest(unittest.TestCase):
                 stdout=json.dumps(replies[command[-1]]))):
             gateway = set()
             for _ in range(2):
-                self.assertEqual(scanwatch.read_macs(gateway), {
+                self.assertEqual(scanwatch.read_macs(gateway, [scanwatch.read_set(s) for s in scanwatch.MAC_SETS]), {
                     "10.0.0.5": {"aa:aa:aa:aa:aa:aa"},
                     "10.9.0.5": {"bb:bb:bb:bb:bb:bb (gateway's)"}})
                 replies["show"] = []            # the cable drops, and it is forgotten
@@ -192,6 +192,15 @@ class ScanTest(unittest.TestCase):
         finder = scanwatch.ScanFinder(log)
         for size in (10, 16000, 16384, 10):
             finder.check_space([size, 0])
+        self.assertEqual(log.kinds(), ["flood"])
+
+    def test_a_flood_of_mac_addresses_is_reported(self):
+        log, lists = FakeLog(), dict.fromkeys(scanwatch.SETS + scanwatch.MAC_SETS, [])
+        lists["mac4"] = [["10.0.0.1", f"{i:012x}"] for i in range(scanwatch.SET_SIZE)]
+        with mock.patch.multiple(scanwatch, EventLog=lambda writer: mock.Mock(write=log.write), set_gate=mock.Mock(),
+                                 read_set=lists.get, gateway_macs=set, beat=mock.Mock()), \
+                mock.patch.object(scanwatch.time, "sleep", side_effect=KeyboardInterrupt):
+            self.assertRaises(KeyboardInterrupt, scanwatch.main)
         self.assertEqual(log.kinds(), ["flood"])
 
 
@@ -522,6 +531,52 @@ class FilesTest(unittest.TestCase):
             self.assertLess(common.log_path("decoy").stat().st_size, 700)
         finally:
             common.MAX_LOG_BYTES = old
+
+    def test_a_decoy_that_was_broken_into_cannot_stop_the_alerts(self):
+        path, now = common.log_path("decoy"), 5000
+        connect = {"time": now, "kind": "connect", "source": "10.0.0.1", "decoy": "FTP"}
+        bad = [{"kind": "connect"}, [], 7, None, {**connect, "time": "x"}, {**connect, "time": 10**30}, {**connect, "time": True},
+               {**connect, "source": "a\nb"}, {**connect, "source": ["a"]}, {**connect, "decoy": "x" * 9999}, {**connect, "mac": 5},
+               {**connect, "kind": "other"}, {**connect, "kind": []}, {"time": now, "kind": "login", "source": "a", "decoy": "FTP"},
+               {"time": now, "kind": "scan", "source": "a", "count": 1, "ports": [1]},             # and another part's events
+               {"time": now, "kind": "signin", "source": "a", "username": "pi", "key": "k"}]
+        lines = [json.dumps(event).encode() for event in bad] + [b"\xff\xfe", b"{", b"[" * 200000]
+        for line in lines:
+            self.assertIsNone(common.parse_event(line, "decoy"), line[:80])
+        self.addCleanup(path.unlink)
+        path.write_bytes(b"     \n" + b"\n".join([*lines, json.dumps(connect).encode()]) + b"\n")
+        reader, alerts = alerter.EventReader({}), alerter.Alerts({})
+        self.assertEqual([e for e in reader.new_events() if e["time"] == now], [connect])
+        self.assertEqual(reader.damaged, {"decoy"})
+        self.assertEqual(common.read_events(path), [connect])
+        self.assertIn("10.0.0.1", viewer.page())
+        for moment in (now, now + 60, now + 86400):
+            alerts.log_damaged("decoy", moment)
+        self.assertEqual([m["title"] for m in alerts.state["queue"]], ["Damaged log"] * 2)          # one a day
+
+    def test_a_log_that_cannot_be_opened_does_not_stop_the_alerts(self):
+        path = common.log_path("decoy")
+        path.unlink(missing_ok=True)
+        path.mkdir()
+        self.addCleanup(path.rmdir)
+        reader = alerter.EventReader({})
+        list(reader.new_events())
+        self.assertEqual((reader.damaged, common.read_events(path)), ({"decoy"}, []))
+        self.assertEqual(reader.finished("decoy"), [])
+        self.assertEqual(common.still_held("decoy", {"sent": {"decoy": [[1, "x"]]}}), [])
+
+    def test_an_erased_log_is_not_called_damaged(self):
+        path = common.log_path("decoy")
+        self.addCleanup(path.unlink)
+        path.write_bytes(b" " * 500 + b"\n")
+        reader = alerter.EventReader({})
+        list(reader.new_events())
+        self.assertEqual(reader.damaged, set())
+
+    def test_private_files_are_private(self):
+        path = TEMP / "private.json"
+        common.write_json(path, {}, private=True)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_page_escapes_everything(self):
         bad = "<script>alert(1)</script>"
@@ -910,14 +965,16 @@ class DeviceListTest(unittest.TestCase):
         common.write_json(common.SCANNING, {"on": False})
         self.assertIn("Scanning is off, and the list is from", self.alert_about("192.168.20.83", PLUG)[1])
 
-    def test_visitors_join_the_list_without_a_second_email(self):
+    def test_visitors_are_emailed_as_new_once(self):
         self.first_scan()
         own = [{"vlan": "", "whole": sweep.ipaddress.ip_network("192.168.1.0/24")}]
-        event = {"time": 5000, "kind": "scan", "source": "192.168.1.72", "mac": PLUG}
+        event = {"time": 5000, "kind": "probe", "source": "192.168.1.72", "mac": PLUG}     # which alone causes no alert
         self.assertFalse(self.finder.visited([{**event, "mac": ROUTER + " (gateway's)"},
                                               {**event, "source": "10.9.9.9"}, {**event, "source": "many"}], own, 5000))
         self.assertTrue(self.finder.visited([event], own, 5000))
         common.write_json(inventory.FOUND, self.finder.data)
+        self.alerts.scans(5001)
+        self.assertIn("New device on Home", self.alerts.state["queue"][-1]["title"])
         self.assertIn("In your devices no, it was added just now", self.alert_about("192.168.1.72", PLUG, 5010)[1])
         self.assertEqual(self.scan(6000, {"": {PLUG: ["192.168.1.72"]}}), [])
         flood = [{**event, "mac": f"24:6f:28:00:01:{i:02x}"} for i in range(50)]
@@ -1220,6 +1277,21 @@ class ConfigureTest(unittest.TestCase):
             name = unit.stem.split("-")[1]
             for file in ("install.sh", "confirm.sh", "uninstall.sh"):
                 self.assertRegex((ROOT / file).read_text(), rf"honeypot-{name}|[{{,]{name}[,}}]", file)
+
+    def test_the_decoy_cannot_read_the_other_parts(self):
+        unit = (ROOT / "units/honeypot-decoy.service").read_text()
+        hidden = {Path(p).name for line in re.findall("InaccessiblePaths=(.*)", unit) for p in line.split()}
+        self.assertEqual(hidden, {"scan", "signin", "viewer", "inventory", "count"})        # "alert" has CLEARED
+        made = re.search(r"for name in ([a-z ]+); do[^\n]*\n\tinstall -d -m 750", (ROOT / "install.sh").read_text())
+        self.assertLessEqual(hidden, set(made[1].split()))                                  # or it would not start
+        self.assertGreater(int(re.search(r"LimitFSIZE=(\d+)M", unit)[1]) * 1_000_000, 2 * common.MAX_LOG_BYTES)
+
+    def test_another_firewall_is_noticed_before_an_update(self):
+        labels = re.findall(r'need "(no [^"]+)" no_', (ROOT / "install.sh").read_text())
+        pattern = re.search(r"grep -E '([^']+)'", (ROOT / "update.sh").read_text())[1]
+        self.assertEqual(len(labels), 2)
+        for label in labels:
+            self.assertRegex(f"  PROBLEM  {label}", pattern)
 
     def test_undo_marker_agrees(self):
         # The startup undo works only if all three name the same file.

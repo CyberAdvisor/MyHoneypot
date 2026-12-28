@@ -92,6 +92,7 @@ ports_free() {	# port 22 is excused, because the real SSH is about to move off i
 }
 nft_ok() { command -v nft || apt-cache show nftables; }
 no_other_firewall() { ! systemctl is-active ufw firewalld docker; }
+no_firewall_at_startup() { ! systemctl is-enabled nftables netfilter-persistent; }	# they would erase ours
 cable_ok() {	# Wi-Fi is about to be turned off
 	local device; device=$(default_device)
 	[ -n "$device" ] && [ ! -e "/sys/class/net/$device/wireless" ]
@@ -110,6 +111,7 @@ need "the decoy ports are free" ports_free
 need "the nftables firewall is available" nft_ok
 need "the system accepts the firewall rules" rules_ok
 need "no ufw, firewalld or Docker is running" no_other_firewall
+need "no other firewall loads at startup (if one does: sudo systemctl disable nftables netfilter-persistent)" no_firewall_at_startup
 need "the honeypot is not already installed" not_installed
 need "the Pi is connected by cable, not Wi-Fi" cable_ok
 need "the Pi can reach a mail server on the internet (port 587)" python3 -EsB src/mail.py
@@ -158,6 +160,11 @@ install -m 755 uninstall.sh /opt/honeypot/
 install -m 755 confirm.sh /usr/local/sbin/honeypot-confirm
 chmod 755 /opt/honeypot/email_setup.py
 ln -s /opt/honeypot/email_setup.py /usr/local/sbin/honeypot-email
+
+install -d -m 755 /var/lib/honeypot
+for name in decoy scan signin alert viewer inventory count; do	# before any starts: the decoy's unit names the others'
+	install -d -m 750 -o "hp-$name" -g honeypot "/var/lib/honeypot/$name"
+done
 
 install -m 644 units/*.service units/honeypot-viewer.socket /etc/systemd/system/
 for name in decoy scan signin alert viewer inventory count; do

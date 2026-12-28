@@ -52,16 +52,17 @@ def gateway_macs():
             if n.get("dst") in gateways and "lladdr" in n}
 
 
-def read_macs(gateway):
+def read_macs(gateway, readings):
     """Return {source: {mac, ...}}, marking any that belong to the gateway.
 
+    `readings` are the entries of the firewall's MAC_SETS.
     `gateway` collects the gateway's MACs from one reading to the next, because
     the system forgets them for a while when the network cable drops out.
     """
     macs = collections.defaultdict(set)
     gateway |= gateway_macs()
-    for name in MAC_SETS:
-        for source, mac in read_set(name):
+    for reading in readings:
+        for source, mac in reading:
             macs[plain_address(source)].add(mac + (" (gateway's)" if mac in gateway else ""))
     return macs
 
@@ -147,10 +148,11 @@ def main():
         set_gate("may_count", "hp-count", may_count())
         readings = [read_set(name) for name in SETS]
         # MAC addresses are read second, so every attempt already has one.
+        mac_readings = [read_set(name) for name in MAC_SETS]
         finder.update({(plain_address(source), f"{protocol}/{port}")
                        for reading in readings for source, protocol, port in reading},
-                      read_macs(gateway))
-        finder.check_space([len(r) for r in readings])
+                      read_macs(gateway, mac_readings))
+        finder.check_space([len(r) for r in readings + mac_readings])
         finder.log.erase_sent()
         beat("scan")
         time.sleep(POLL_SECONDS)

@@ -20,7 +20,7 @@ import mail
 import report
 from common import (CLEAR_REQUEST, CLEARED, CONFIG, STATE, WATCHED, WRITERS, beat,
                     beat_age,
-                    digest, log_path, newest_first, older, parse_events, read_json, write_json)
+                    digest, log_path, newest_first, older, parse_event, parse_events, read_json, write_json)
 
 GATHER_SECONDS = 10             # wait this long for every decoy touched, and the MAC
 FIRST_SUMMARY = 15 * 60         # then summaries, spaced further and further out
@@ -58,6 +58,7 @@ class EventReader:
 
     def __init__(self, places):
         self.places = places                        # writer -> [file id, offset]
+        self.damaged = set()                        # writers whose log held something unreadable
 
     def new_events(self):
         for writer in WRITERS:
@@ -75,12 +76,15 @@ class EventReader:
                         end = (offset if found == file_id else 0) + len(data)
                 except FileNotFoundError:
                     continue
+                except OSError:
+                    self.damaged.add(writer)
+                    continue
                 self.places[writer] = [found, end]
-                for line in data.splitlines():
-                    try:
-                        yield json.loads(line)
-                    except ValueError:
-                        pass
+                for line in data.split(b"\n"):
+                    if event := parse_event(line, writer):
+                        yield event
+                    elif line.strip():              # not just erased
+                        self.damaged.add(writer)
 
     def finished(self, writer):
         """What has been read of each of a writer's files, so that a clearing
@@ -95,7 +99,7 @@ class EventReader:
                         parts.append(f.read(offset))
                     elif parts:                     # older than the one being read
                         parts.append(f.read())
-            except FileNotFoundError:
+            except OSError:
                 pass
         return [part for part in parts if part.strip()]
 
@@ -112,6 +116,7 @@ class Alerts:
         state.setdefault("known_since", time.time())
         state.setdefault("queue", [])
         state.setdefault("signins", {})             # recent real sign-ins
+        state.setdefault("damaged", {})             # writer -> when its damaged log was last reported
         state.setdefault("hour", [0, 0])            # when it began, alerts so far
         data = inventory.found()                    # [which list, the last scan reported]
         state.setdefault("scans", [data.get("id"), data.get("scan", 0)])
@@ -136,8 +141,8 @@ class Alerts:
             return
         if kind == "flood":
             self.alert("Scan flood", now, lambda: self.queue(
-                "Scan flood", "So many attempts are arriving that some scans may be missed for "
-                "the next hour."))
+                "Scan flood", "So many attempts are arriving that some scans, or the MAC "
+                "addresses of some visitors, may be missed for the next hour."))
             return
         checkin.count_device(self.state["tally"], source,
                              "port scan" if kind == "scan" else event.get("decoy"),
@@ -180,6 +185,21 @@ class Alerts:
         self.report("SSH sign-in from {}", event["source"], "{} signed in to the Pi itself, not a decoy.\n\n"
                     + layout.line("When", self.clock(event["time"])), None,
                     ("If this was you, there is nothing to do.", "If not, unplug the Pi."), now)
+
+    def log_damaged(self, writer, now):
+        """Say that part of a log could not be read, at most once a day for each. Like a
+        sign-in, it is outside the hourly limit."""
+        if 0 <= now - self.state["damaged"].get(writer, -86400) < 86400:
+            return
+        self.state["damaged"][writer] = now
+        checkin.count_alert(self.state["tally"], "Damaged log")
+        self.queue("Damaged log", layout.join(
+            layout.paragraph(f"Something in the log of the {writer} part could not be read, so it was "
+                             "skipped. Everything else still works."),
+            layout.steps(("If the Pi just lost power, or its storage was full, that explains it. There is "
+                          "nothing to do.",
+                          "If not, someone may have broken into that part. Unplug the Pi, and set it up "
+                          "again on a newly written memory card."))), columns=True)
 
     def tick(self, now):
         """Send whatever has come due."""
@@ -251,7 +271,7 @@ class Alerts:
         old = "" if inventory.settings()["on"] else \
             f". Scanning is off, and the list is from {time.strftime('%b %-d', time.localtime(data.get('last', now)))}"
         label, made_by = "", []
-        if match == "mac" and "scan" not in device and now - device["first"] < JUST_ADDED:
+        if match == "mac" and "visited" in device and now - device["first"] < JUST_ADDED:
             text, device = "no, it was added just now", None
         elif match == "mac":
             label = device["label"]
@@ -473,8 +493,8 @@ def clear_log(reader, sender, steady):
                               "cleared. Its memory card may be full or failing. Restart the Pi.")
         return
     parts = {writer: reader.finished(writer) for writer in WRITERS}
-    events = newest_first(parse_events(line for files in parts.values() for data in files
-                                       for line in data.splitlines()))
+    events = newest_first(event for writer, files in parts.items() for data in files
+                          for event in parse_events(data.split(b"\n"), writer))
     name = time.strftime("honeypot-log-%Y-%m-%d-%H%M.csv")
     content = report.spreadsheet(events)
     if len(content) > ZIP_BYTES:
@@ -504,6 +524,8 @@ def main():
         now, steady = time.time(), time.monotonic()
         for event in reader.new_events():
             alerts.handle(event, now)
+        while reader.damaged:
+            alerts.log_damaged(reader.damaged.pop(), now)
         alerts.tick(now)
         alerts.scans(now)
         health.check({name: beat_age(name) for name in WATCHED}, now, steady)
@@ -512,7 +534,7 @@ def main():
             clear_log(reader, sender, steady)
         # Write only on change, to spare the SD card.
         if (snapshot := json.dumps(state)) != saved:
-            write_json(folder / "state.json", state)
+            write_json(folder / "state.json", state, private=True)
             saved = snapshot
         status = {**sender.status, "waiting": len(state["queue"]),
                   "networks": alerts.networks}      # for the Devices page, which cannot read the settings

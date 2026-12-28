@@ -14,6 +14,12 @@ CapabilityBoundingSet=
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CPUQuota=50%
+# If someone breaks into it, it cannot read what the other parts know, or
+# write a huge file. It needs only the alerter's folder, for "Clear log". install.sh
+# makes the others, because the decoy does not start without them.
+InaccessiblePaths=/var/lib/honeypot/scan /var/lib/honeypot/signin /var/lib/honeypot/viewer
+InaccessiblePaths=/var/lib/honeypot/inventory /var/lib/honeypot/count
+LimitFSIZE=4M
 
 [Install]
 WantedBy=multi-user.target
