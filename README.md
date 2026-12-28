@@ -78,7 +78,7 @@ The installer checks that updates and mail servers can still be reached, and und
 ## Before installing
 
 - Raspberry Pi OS Lite 64-bit, connected by cable, where you already sign in with an SSH key.
-- In UniFi, give the Pi a fixed address.
+- In your router, give the Pi a fixed address.
 - Choose the network you will sign in from. `--admin` allows SSH from any address on it, and nowhere else. The commands here use `192.168.1.0/24`.
 - To cover more than one network, first follow "More than one network" below.
 - The Pi takes the decoy's name, so `raspberrypi.local` stops working. Use its address. The installer makes up a name, such as `Storage-4821`. To choose your own, add `--name` and up to 15 letters, digits or hyphens in install step 3.
@@ -133,9 +133,9 @@ Then follow `TESTS.md`.
 
 The Pi can sit on several networks (VLANs) at once through its one cable, and offer its decoys on each. Without this, traffic from another network reaches it only through the gateway, if at all. IoT, number 20, is the example here; use your own numbers.
 
-**1. Find each network's VLAN number.** In UniFi: Settings, Networks, then the network's VLAN ID. The network must hand out addresses (DHCP), as UniFi networks normally do.
+**1. Find each network's VLAN number.** It is in your router's network settings, usually called the VLAN ID. The network must hand out addresses (DHCP), as most do.
 
-**2. Let the Pi's switch port carry them.** In UniFi: open the switch or gateway the Pi is plugged into, then its Pi port. Keep the native VLAN as the Pi's present network, and allow the others as tagged VLANs.
+**2. Let the Pi's switch port carry them.** In the settings of the router or switch the Pi is plugged into, open the port the Pi uses. Keep the native VLAN as the Pi's present network, and allow the others as tagged VLANs.
 
 **3. Install with `--vlan` once for each extra network.** Use this in place of install step 3, then confirm as usual. For two networks, write `--vlan 20 --vlan 30`.
 
@@ -364,7 +364,7 @@ The last line should be `Settings and device list kept.` If it isn't, the reason
 - Those are stored as typed, so a real password entered by mistake is kept until the history is removed. They appear only on your web page, in the Pi's files, and in the log that "Clear log" emails you, never in alerts.
 - A device on a network the Pi has not joined shows the gateway's MAC, marked "(gateway's)". Phones often use a private, made-up MAC, and any MAC can be faked.
 - The Pi's own MAC still shows a careful attacker that it is a Raspberry Pi.
-- UniFi may show the Pi's old name until it reconnects, or for good if you typed one in there.
+- Your router may show the Pi's old name until it reconnects, or for good if you typed one in there.
 - The Pi stores your app password, readable only by the alerter and an administrator of the Pi. It may also let its holder read that account's mail. If the Pi is ever broken into, cancel it with your email provider.
 - Alert emails hold the time, the device's name, IP and MAC address, its network, and what was touched. An intruder can choose an innocent-looking name.
 - To find a device's name, the Pi asks your gateway, or whichever name server your network uses. Some don't know any; the emails then say "name not known".

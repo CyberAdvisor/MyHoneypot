@@ -12,4 +12,4 @@ By using this software, the user acknowledges that they have read and understood
 
 In no event shall the authors or contributors be liable for any claim, damages, or other liability, whether in an action of contract, tort, or otherwise, arising from, out of, or in connection with the software or the use or other dealings in the software.
 
-My Honeypot is not affiliated with or endorsed by Raspberry Pi Ltd, Apple, Google or Ubiquiti. Raspberry Pi is a trademark of Raspberry Pi Ltd. Mac and iCloud are trademarks of Apple Inc. Gmail and Android are trademarks of Google LLC. UniFi is a trademark of Ubiquiti Inc.
+My Honeypot is not affiliated with or endorsed by Raspberry Pi Ltd, Apple or Google. Raspberry Pi is a trademark of Raspberry Pi Ltd. Mac and iCloud are trademarks of Apple Inc. Gmail and Android are trademarks of Google LLC.
