@@ -19,7 +19,7 @@ import counter
 import devicepage
 import inventory
 import report
-from common import (CLEAR_REQUEST, CLEARED, COUNTING, NOT_SAVED, STATE, VERSION, VIEWER_PORT, WRITERS, beat_age,
+from common import (CLEAR_REQUEST, CLEARED, COUNTING, LABELS, NOT_SAVED, STATE, VERSION, VIEWER_PORT, WRITERS, beat_age,
                     log_path, may_count, newest_first, older, read_events, read_json, still_held, write_json)
 from report import NO_MAC
 
@@ -29,8 +29,6 @@ VISIT_GAP = 30 * 60         # seconds of quiet that end a visit
 CONFIRM_SECONDS = 600       # how long the confirmation page can be used
 SAVE_FAILED = ("The Pi could not save your request ({}). Nothing was changed. Restart the Pi and try "
                "again. If it happens again, its memory card may be full or failing.")
-LABELS = {"decoy": "Decoys", "scan": "Scan detection", "signin": "Sign-in watch", "alert": "Alerts",
-          "inventory": "Device scanning"}
 STYLE = """body{font:15px system-ui,sans-serif;margin:2em auto;max-width:62em;padding:0 1em;
 color:#1c2430;background:#f6f7f9}h1{font-size:1.4em;margin:0}header{display:flex;align-items:center;gap:.7em}
 header img{border-radius:22%}h2{font-size:1.1em;margin-top:2em}
@@ -42,9 +40,10 @@ input:not([type=radio]),select{font:inherit;max-width:100%;box-sizing:border-box
 a{color:#2f5da8}.wide{overflow-x:auto}
 .own td{border-top:2px solid #2f5da8;border-bottom:2px solid #2f5da8}
 .own td:first-child{border-left:2px solid #2f5da8}.own td:last-child{border-right:2px solid #2f5da8}
-.line{margin:1em 0}.beside{display:inline;margin:0}
+.line{margin:1em 0}td .line{margin:.4em 0 0}.beside{display:inline;margin:0}
 .button{color:#2f5da8;background:none;cursor:pointer;display:inline-block;margin-right:0;margin-left:.6em;padding:.2em .8em;border:1px solid;border-radius:6px;
 font-weight:400;text-decoration:none}.wide td{min-width:6em}fieldset{border:0;padding:0;margin:1em 0}nav{margin-left:auto}summary{cursor:pointer}
+.first{margin-left:0}
 .ok{color:#176b3a}.bad{color:#b3261e;font-weight:600}
 @media(prefers-color-scheme:dark){body{color:#e4e7eb;background:#14181d}table{background:#1c2229}
 td,th{border-color:#303842}.ok{color:#6fcf97}.bad{color:#ff8a80}a,.button{color:#8ab4f8}
@@ -265,6 +264,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/device?"):
             mac = urllib.parse.unquote(path.partition("?")[2])
             return self.reply(200, "text/html; charset=utf-8", document(devicepage.device_page(mac, DEVICES_CODE)))
+        if path.startswith("/stop?"):
+            return self.stop_alerts(urllib.parse.parse_qs(path.partition("?")[2]).get("ip", [""])[0])
         if path not in self.PAGES:
             return self.send_error(404)
         content_type, build = self.PAGES[path]
@@ -339,6 +340,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(code, "text/html; charset=utf-8", document(
             devicepage.turn_on_page(DEVICES_CODE, wrong, typed) if form.get("do") == "on"
             else devicepage.page(all_events(), DEVICES_CODE, wrong, typed)))
+
+    def stop_alerts(self, ip):
+        """The page that asks whether to stop the alerts for an address."""
+        try:
+            code, body = 200, devicepage.stop_page(ip, DEVICES_CODE)
+        except devicepage.Wrong as error:
+            code, body = 400, devicepage.page(all_events(), DEVICES_CODE, str(error), {"ip": ip})
+        self.reply(code, "text/html; charset=utf-8", document(body))
 
     def go_to(self, path):
         self.send_response(303)

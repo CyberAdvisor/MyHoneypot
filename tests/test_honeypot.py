@@ -25,7 +25,7 @@ TEMP = Path(tempfile.mkdtemp())
 os.environ.update(HP_STATE=str(TEMP / "state"), HP_RUN=str(TEMP / "run"))
 sys.path.insert(0, str(ROOT / "src"))
 
-import alerter, checkin, common, configure, counter, decoy, devicepage, devices, email_setup, inventory, mail, report  # noqa: E402
+import alerter, checkin, common, configure, counter, decoy, devicepage, devices, email_setup, inventory, mail, muted, report  # noqa: E402
 import scanwatch, signinwatch, sweep, viewer  # noqa: E402
 
 for name in ("decoy", "scan", "signin", "alert", "viewer", "inventory", "count"):
@@ -343,8 +343,35 @@ class AlertTest(unittest.TestCase):
         self.assertRegex(self.state["queue"][0]["message"], r"\n  When +\w+ \d+ \d+:\d+\n\nWHO")
         self.alerts.tick(604)
         self.assertEqual(self.titles()[2:], ["More SSH sign-ins"])
-        self.assertIn("2 more", self.state["queue"][2]["message"])
+        self.assertRegex(self.state["queue"][2]["message"],
+                         r"^10\.0\.0\.99 signed in to the Pi itself 2 more times[^$]*\n\nWHO\n[^$]*MAC address +aa\n[^$]*WHAT TO DO")
+        self.assertNotIn("k1", self.state["queue"][2]["message"])
         self.assertEqual(self.state["signins"], {})
+
+    def test_stopped_alerts(self):
+        self.touch(0, "10.0.0.5")
+        self.alerts.mute({"10.0.0.99": {}})                         # from ignore_sources: nothing to report
+        self.assertEqual(self.titles(), [])
+        for i in range(30):                                         # the hourly limit does not apply
+            self.alerts.alert("x", 0, lambda: None)
+        self.state["queue"].clear()
+        self.alerts.mute({"10.0.0.99": {}, "10.0.0.5": {"time": 1, "mac": ""}})
+        self.alerts.mute({"10.0.0.99": {}, "10.0.0.5": {"time": 1, "mac": ""}})     # reported once
+        self.assertEqual(self.titles(), ["Alerts stopped for 10.0.0.5"])
+        self.touch(5, "10.0.0.5")
+        self.alerts.tick(11)                                        # nor the visit from just before
+        self.assertEqual(len(self.titles()), 1)
+        self.alerts.handle({"time": 12, "kind": "signin", "source": "10.0.0.5", "username": "pi", "key": "k"}, 12)
+        self.assertEqual(self.titles()[1:], ["SSH sign-in from 10.0.0.5"])
+        text = checkin.compose(self.state["tally"], {}, [], 100, 0, self.state["muted"])[1]
+        self.assertRegex(text, r"Alerts stopped for +10\.0\.0\.5, 10\.0\.0\.99")
+        self.name.return_value = "Office-Cam"
+        self.alerts.mute({"10.0.0.99": {}})
+        self.assertEqual(self.titles()[2:], ["Alerts restarted for Office-Cam"])
+        self.state["hour"] = [0, 0]
+        self.touch(4000, "10.0.0.5")
+        self.alerts.tick(4011)
+        self.assertEqual(self.titles()[3:], ["Decoy touched by Office-Cam"])
 
     def test_hourly_limit(self):
         for i in range(700):
@@ -352,6 +379,7 @@ class AlertTest(unittest.TestCase):
         self.alerts.tick(11)
         self.assertEqual(len(self.titles()), 21)
         self.assertEqual(self.titles()[-1], "Many alerts")
+        self.assertIn("WHAT TO DO", self.state["queue"][-1]["message"])
         self.assertLessEqual(len(self.state["sources"]), alerter.MAX_SOURCES + 1)
 
     def test_health(self):
@@ -366,12 +394,14 @@ class AlertTest(unittest.TestCase):
         health.check({"decoy": 1, "scan": None}, day, 151)
         health.check({"decoy": 1, "scan": None}, day, 300)
         self.assertEqual(self.titles()[1:], ["Part stopped"])
+        self.assertRegex(self.state["queue"][-1]["message"], r"^The Scan detection part has stopped[^$]*\n     sudo reboot$")
         health.check({"decoy": 1, "scan": None}, day + 86400 + 7200, 400)
         self.assertIn("1 thing needs attention", self.titles()[-1])
-        self.assertIn("The scan part has stopped", self.state["queue"][-1]["message"])
+        self.assertIn("The Scan detection part has stopped", self.state["queue"][-1]["message"])
         self.assertRegex(self.state["queue"][-1]["message"], "Part stopped +1")
         health.check({"decoy": 1, "scan": 1}, day + 86400 + 7200, 401)
         self.assertEqual(self.titles()[-1], "Recovered")
+        self.assertIn("WHAT TO DO\n  1. Nothing.", self.state["queue"][-1]["message"])
 
     def test_check_in_reports_updates(self):
         folder, day = Path(tempfile.mkdtemp()), 86400
@@ -688,7 +718,7 @@ class ClearLogTest(PageCase):
         self.assertIn("waiting for the email", viewer.page())
         _, title, text, (name, content) = self.alerter_turn()
         self.assertEqual(title, "Log cleared")
-        self.assertIn("All 2 events", text)
+        self.assertRegex(text, r"Events +2, all in[^$]*WHAT TO DO\n  1\. If this was you")
         rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
         self.assertEqual(len(rows), 3)
         self.assertIn("FTP, username: bob, password: =1+1", [r[4] for r in rows])
@@ -701,7 +731,7 @@ class ClearLogTest(PageCase):
         self.assertIsNone(self.alerter_turn())                      # sent once only
         self.assertEqual([e["source"] for e in self.seen], ["10.0.0.3"])    # and it still alerts
         self.press()                                                # clearing works again
-        self.assertIn("All 1 events", self.alerter_turn()[2])
+        self.assertRegex(self.alerter_turn()[2], "Events +1, all in")
         self.erase()
         self.assertEqual(viewer.all_events(), [])
 
@@ -717,7 +747,7 @@ class ClearLogTest(PageCase):
         self.assertIsNone(self.alerter_turn(steady=99))
         self.assertNotIn("Keep the log", viewer.page())
         self.press()                                                # stopped while being sent
-        self.alerter_turn(lambda *_: common.write_json(common.CLEAR_REQUEST, {}), steady=99)
+        self.alerter_turn(lambda *_, **__: common.write_json(common.CLEAR_REQUEST, {}), steady=99)
         self.erase()
         self.assertEqual(len(viewer.all_events()), 2)
 
@@ -727,7 +757,7 @@ class ClearLogTest(PageCase):
         self.logs["decoy"].write("connect", "10.0.0.3", decoy="VNC")
         with mock.patch("mail.send") as send:
             alerter.clear_log(self.reader, self.sender, 0)
-        self.assertIn("All 2 events", send.call_args[0][2])
+        self.assertRegex(send.call_args[0][2], "Events +2, all in")
         self.erase()
         self.assertEqual([e["source"] for e in self.reader.new_events()], ["10.0.0.3"])
 
@@ -787,14 +817,15 @@ class ClearLogTest(PageCase):
 
     def test_attachment_survives_the_mail_format(self):
         with mock.patch("smtplib.SMTP") as smtp:
-            mail.send(MAIL, "Log cleared", "text", ("log.csv", b"a,\xc3\xa9\r\n"))
+            mail.send(MAIL, "Log cleared", "text", ("log.csv", b"a,\xc3\xa9\r\n"), columns=True)
         message = smtp.return_value.__enter__.return_value.send_message.call_args[0][0]
         part, = message.iter_attachments()
         self.assertEqual((part.get_filename(), part.get_payload(decode=True)), ("log.csv", b"a,\xc3\xa9\r\n"))
 
 
 def forget_devices():
-    for path in (common.SCANNING, common.SCAN_OPEN, inventory.NOTES, inventory.FOUND):
+    for path in (common.SCANNING, common.SCAN_OPEN, inventory.NOTES, inventory.FOUND, muted.FILE,
+                 common.STATE / "alert" / "status.json"):
         path.unlink(missing_ok=True)
 
 
@@ -1175,6 +1206,60 @@ class DevicePageTest(PageCase):
         self.assertIn(sweep.NOT_OPEN.replace("'", "&#x27;"), self.ask("GET", "/devices")[1])
         with mock.patch("devicepage.beat_age", return_value=None):
             self.assertIn("has STOPPED", self.ask("GET", "/devices")[1])
+
+
+    def test_stop_and_restart_alerts(self):
+        self.assertIn("Alerts stopped for (0)", self.ask("GET", "/devices")[1])     # with scanning off too
+        for wrong in ("", "192.168.1.300", "<b>", "127.0.0.1", "224.0.0.1", "0.0.0.0"):
+            status, text = self.ask("GET", "/stop?" + viewer.urllib.parse.urlencode({"ip": wrong}))
+            self.assertEqual(status, 400, wrong)
+            self.assertIn("Enter one device", text)
+            self.assertNotIn("<b>", text)
+            self.assertEqual(self.send(do="mute", ip=wrong)[0], 400)
+        self.assertFalse(muted.FILE.exists())
+        self.assertIn("Stop alerts for 192.168.1.64", self.ask("GET", "/stop?ip=+192.168.1.64+")[1])
+        self.assertEqual(self.send(code="x", do="mute", ip="192.168.1.64")[0], 403)
+        now = int(time.time())
+        def found(phone_at, plug_at):
+            common.write_json(inventory.FOUND, {"scan": 1, "last": now, "answered": 2, "devices": {
+                mac: {"places": [[ip, ""] for ip in ips], "first": now, "last": now, "name": name, "maker": "",
+                      "baseline": True} for mac, ips, name in ((PHONE, phone_at, "phone"), (PLUG, plug_at, "plug"))}})
+        found(["192.168.1.64"], ["192.168.1.72", "192.168.1.73"])
+        self.assertEqual(self.ask("GET", "/devices")[1].count('class="button first" href="/stop?ip='), 2)
+        self.assertNotIn("<select", self.ask("GET", "/stop?ip=192.168.1.64")[1])
+        self.assertIn("<option selected>192.168.1.73", self.ask("GET", "/stop?ip=192.168.1.73")[1])
+        self.assertEqual(self.send(do="mute", ip="192.168.1.64")[0], 303)
+        self.assertEqual(muted.current([])["192.168.1.64"]["mac"], PHONE)
+        page = self.ask("GET", "/devices")[1]
+        self.assertIn("Alerts stopped for (1)", page)
+        self.assertEqual((page.count("Restart alerts</button>"), page.count("Stop alerts...</a>")), (2, 1))
+        self.assertNotIn("not the device", page)
+        found(["192.168.1.80"], ["192.168.1.64"])                   # the address went to another device
+        self.assertRegex(self.ask("GET", "/devices")[1], "not the device you stopped alerts for. It was phone")
+        self.assertEqual(self.send(do="unmute", ip="192.168.1.64")[0], 303)
+        self.assertEqual(muted.current([]), {})
+        with mock.patch("devicepage.write_json", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.send(do="mute", ip="192.168.1.64")[0], 500)
+        with mock.patch.object(muted, "MAX_MUTED", 0):
+            self.assertIn("up to 0 addresses", self.send(do="mute", ip="192.168.1.64")[1])
+
+    def test_the_old_setting_can_be_undone(self):
+        common.write_json(common.STATE / "alert" / "status.json", {"ignored": ["192.168.1.7", "192.168.1.8"]})
+        old = ["192.168.1.7", "192.168.1.8"]
+        self.assertIn("In the settings file", self.ask("GET", "/devices")[1])
+        self.assertEqual(self.send(do="unmute", ip="192.168.1.7")[0], 303)
+        self.assertEqual(set(muted.current(old)), {"192.168.1.8"})
+        self.send(do="unmute", ip="192.168.1.8")
+        self.assertEqual(muted.current(old), {})
+        self.send(do="mute", ip="192.168.1.7")
+        self.assertEqual(set(muted.current(old)), {"192.168.1.7"})
+
+    def test_a_damaged_choice_means_more_emails(self):
+        for text in ("", "[]", "5", '{"192.168.1.7": 1}', '{"192.168.1.7": {"time": "x", "mac": ""}}', '{"192.168.1.7": {"time": 1}}'):
+            muted.FILE.write_text(text)
+            self.assertEqual(muted.current([]), {}, text)
+        self.assertEqual(set(muted.current([5, "::ffff:10.0.0.1"])), {"5", "10.0.0.1"})
+        self.assertIn("viewer/" + muted.FILE.name, (ROOT / "update.sh").read_text())
 
 
 class UsageCountTest(PageCase):

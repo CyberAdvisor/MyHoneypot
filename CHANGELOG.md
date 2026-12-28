@@ -4,6 +4,17 @@ All notable changes to My Honeypot are documented here.
 
 ---
 
+## [1.2.0] — 2026-12-28
+
+### Added
+- "Stop alerts..." on the Devices page stops the decoy and scan emails for a device you trust, and "Restart alerts" brings them back. Everything is still in the log, and SSH sign-ins and new devices are always emailed. Before, this took editing `ignore_sources` in a file on the Pi. Addresses already there still count, and show on the page.
+- Each change is emailed, and the daily check-in lists the addresses that are stopped.
+
+### Changed
+- The short emails (More SSH sign-ins, Part stopped, Recovered, Scan flood, Many alerts and Log cleared) now say what to do, in the same layout as the other alerts.
+- "More SSH sign-ins" shows the device's details, and no longer the account and key, like the first sign-in email. Both are still on the web page.
+- Emails call each part by the name on the web page, such as "Scan detection".
+
 ## [1.1.1] — 2026-12-28
 
 From a security review of version 1.1.0.

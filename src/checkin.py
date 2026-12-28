@@ -10,7 +10,7 @@ from pathlib import Path
 import devices
 import inventory
 import layout
-from common import RUN, STATE, UPDATES, VERSION, read_json
+from common import LABELS, RUN, STATE, UPDATES, VERSION, read_json
 from layout import line
 
 PROC = Path("/proc")
@@ -154,7 +154,7 @@ def duration(seconds):
     return "under an hour"
 
 
-def honeypot_lines(tally, macs):
+def honeypot_lines(tally, macs, muted):
     since = time.strftime("%b %-d at %-H:%M", time.localtime(tally["since"]))
     lines = [f"MY HONEYPOT, since {since}", line("Alerts", sum(tally["alerts"].values()))]
     lines += [line("  " + title, number) for title, number in tally["alerts"].items()]
@@ -168,7 +168,12 @@ def honeypot_lines(tally, macs):
                   f"      MAC {macs.get(source, 'not known')}", f"      {', '.join(device['did'])}"]
     if len(seen) > LISTED_DEVICES:
         lines.append(f"    and {len(seen) - LISTED_DEVICES} more, on your web page")
-    return lines + [line("SSH sign-ins", tally["signins"])]
+    lines.append(line("SSH sign-ins", tally["signins"]))
+    if muted:
+        shown = [f"{who} ({ip})" if (who := devices.called(ip)) else ip for ip in muted[:LISTED_DEVICES]]
+        more = f", and {len(muted) - LISTED_DEVICES} more" if len(muted) > LISTED_DEVICES else ""
+        lines.append(layout.row("Alerts stopped for", ", ".join(shown) + more))
+    return lines
 
 
 def device_lines(problems, now):
@@ -239,9 +244,10 @@ def update_lines(tally, now):
             line("Restart needed", "yes" if (RUN / "reboot-required").exists() else "no")]
 
 
-def compose(tally, macs, down, now, running):
-    """(title, text) of the check-in. `down` names the parts that have stopped."""
-    problems = [f"The {name} part has stopped. Restarting the Pi usually fixes this. Sign in to "
+def compose(tally, macs, down, now, running, muted=()):
+    """(title, text) of the check-in. `down` names the parts that have stopped, and
+    `muted` the addresses whose alerts you stopped."""
+    problems = [f"The {LABELS[name]} part has stopped. Restarting the Pi usually fixes this. Sign in to "
                 "it and run:\nsudo reboot" for name in down]
     pi = pi_lines(tally, problems)
     scanning = device_lines(problems, now)
@@ -255,5 +261,5 @@ def compose(tally, macs, down, now, running):
         title = f"all well, {alerts or 'no'} alert{'' if alerts == 1 else 's'}"
         top = ["Everything is working."]
     return f"Daily check-in: {title}", layout.join(
-        top, honeypot_lines(tally, macs), scanning, pi, update_lines(tally, now),
+        top, honeypot_lines(tally, macs, muted), scanning, pi, update_lines(tally, now),
         [f"My Honeypot, version {VERSION}"])

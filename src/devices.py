@@ -5,6 +5,8 @@ import socket
 import subprocess
 import time
 
+import inventory
+from common import read_json
 from inventory import network_name
 from scanwatch import ip_json
 
@@ -34,6 +36,12 @@ def name(source):
     if time.monotonic() - started > SLOW_SECONDS:
         resting_until = time.monotonic() + REST_SECONDS
     return found if re.fullmatch(r"(?!\d+$)[A-Za-z0-9][\w-]{0,39}", found, re.ASCII) else None
+
+
+def called(source):
+    """Your label for it, its name in the device list or the one your gateway knows. "" if none."""
+    device, _ = inventory.find(inventory.listed(inventory.found(), read_json(inventory.NOTES, {})), source, [])
+    return device and (device["label"] or device["name"]) or name(source) or ""
 
 
 def network(source, names):

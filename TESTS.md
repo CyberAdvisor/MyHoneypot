@@ -114,3 +114,9 @@ Then turn off Wi-Fi on a phone that is not on the list, turn it on again, and wa
 On your web page, press "Turn off..." beside "Usage count: on", then "Turn off". It should say **Usage count: off**. If you want to be counted, turn it on again the same way.
 
 **As expected / Skip**
+
+## 9. Stopping alerts
+
+On the Devices page, type your Mac's IP address under "Alerts stopped for" and press "Stop alerts...", then "Stop alerts". **Alerts stopped for** your Mac should arrive by email. Run test 1 again: its events appear in the log, but no **Decoy touched** or **Port scan** email comes. Then press "Restart alerts" beside it, and **Alerts restarted for** your Mac should arrive.
+
+**As expected / Skip**

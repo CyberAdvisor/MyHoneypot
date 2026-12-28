@@ -12,7 +12,8 @@ import threading
 import time
 
 import inventory
-from common import NOT_SAVED, SCANNING, STATE, beat_age, clean, read_json, write_json
+import muted
+from common import NOT_SAVED, SCANNING, STATE, beat_age, clean, plain_address, read_json, write_json
 
 TOUCHED_SECONDS = 7 * 86400     # how long a device that touched the honeypot stays on top
 TOUCHES = {"scan": "Scanned the honeypot", "connect": "Touched a decoy", "login": "Touched a decoy",
@@ -95,7 +96,7 @@ def touches(events):
     return latest
 
 
-def row(main, device, devices, names, touched, last_scan, code, new):
+def row(main, device, devices, names, touched, last_scan, code, new, stopped):
     small = [f"Name: {device['name']}"] if device["name"] and device["label"] else []
     if device.get("router"):
         small.append("Your router")
@@ -126,12 +127,87 @@ def row(main, device, devices, names, touched, last_scan, code, new):
             action += f'<a href="/device?{main}">It is one of my known devices...</a>'
     else:
         action = f'<a href="/device?{main}">Change Name</a>'
+    silent = [ip for ip in ips if ip in stopped]
+    if silent:
+        red += (f'<br><span class="bad">Alerts stopped{since(stopped[silent[0]])}'
+                + (f" for {', '.join(silent)}" if len(ips) > 1 else "") + "</span>")
+    action += f'<div class="line">{alerts_button(silent, ips[0], code)}</div>'
     seen = "Online at the last scan" if device["last"] == last_scan else f"Last seen {when(device['last'])}"
 
     def cell(first, others):
         return f"{esc(first)}" + "".join(f"<small>{esc(o)}</small>" for o in others)
     return (f"<tr><td>{cell(title, small)}{red}</td><td>{cell(ips[0], address)}</td>"
             f"<td>{esc(', '.join(networks))}</td><td>{cell(when(device['first']), [seen])}</td><td>{action}</td></tr>")
+
+
+# --- Stopping alerts for an address ------------------------------------------
+def stopped_alerts():
+    """{IP: note} of what is stopped. The alerter passes on `ignore_sources`."""
+    return muted.current(read_json(STATE / "alert" / "status.json", {}).get("ignored", []))
+
+
+def since(note):
+    return f" {when(note['time'])}" if note else ""
+
+
+def alerts_button(silent, ip, code):
+    """The one button that fits: restart if `silent` holds stopped addresses, or else stop."""
+    if not silent:
+        return f'<a class="button first" href="/stop?ip={ip}">Stop alerts...</a>'
+    return (f'<form method="post" action="/devices"><input type="hidden" name="code" value="{code}">'
+            f'<input type="hidden" name="ip" value="{esc(" ".join(silent))}">'
+            '<button class="button first" name="do" value="unmute">Restart alerts</button></form>')
+
+
+def last_user(devices, ip):
+    """(main MAC, device) of the device that used an address last, or ("", None)."""
+    return max(((main, d) for main, d in devices.items() if ip in (place[0] for place in d["places"])),
+               key=lambda one: one[1]["last"], default=("", None))
+
+
+def stopped_section(stopped, devices, notes, code, typed):
+    rows = []
+    for ip, note in sorted(stopped.items()):
+        main, device = last_user(devices, ip)
+        used = f"Last used by {esc(inventory.called(device))}" if device else "Not in your device list"
+        old = inventory.current(notes, note.get("mac", ""))
+        if device and old and old != main:          # the address went to another device
+            was = f" It was {inventory.called(devices[old])}." if old in devices else ""
+            used += (f'<br><span class="bad">This is not the device you stopped alerts for.{esc(was)} Restart alerts, '
+                     "unless you trust this one too.</span>")
+        rows.append(f"<tr><td>{esc(ip)}</td><td>{used}</td><td>{since(note) or 'In the settings file'}</td>"
+                    f"<td>{alerts_button([ip], ip, code)}</td></tr>")
+    return (f"<h2>Alerts stopped for ({len(stopped)})</h2><p>These addresses don't cause decoy or scan emails. "
+            "Everything they do is still in the log.</p>"
+            + ('<div class="wide"><table><tr><th>Address</th><th>Device</th><th>Stopped</th><th></th></tr>'
+               + "".join(rows) + "</table></div>" if rows else "<p>None.</p>")
+            + '<form class="line" action="/stop"><label class="beside">IP address <input name="ip" maxlength="45" '
+              f'value="{esc(typed)}"></label> <button class="button">Stop alerts...</button></form>')
+
+
+def stop_page(text, code):
+    """Asks before stopping. Raises Wrong if `text` is not an address."""
+    ip = one_address(text)
+    main, device = last_user(inventory.listed(inventory.found(), read_json(inventory.NOTES, {})), ip)
+    ips = [place[0] for place in device["places"]] if device else [ip]
+    who, body = inventory.called(device) if device else ip, ""
+    if len(ips) > 1:
+        body = ("<p>This device has several addresses. Choose the one to stop:</p>"
+                '<p><select name="ip" aria-label="IP address">'
+                + "".join(f"<option{' selected' if one == ip else ''}>{esc(one)}</option>" for one in ips)
+                + "</select></p>")
+    else:
+        body = f'<p>{esc(ip)}</p><input type="hidden" name="ip" value="{esc(ip)}">'
+    if device and device.get("router"):
+        body += ('<p class="bad">This is your router. Visitors from other networks can arrive with its address, and '
+                 "you would not be emailed about those either.</p>")
+    return (f'<h2>Stop alerts for {esc(who)}</h2><form method="post" action="/devices">'
+            f'<input type="hidden" name="code" value="{code}">{body}'
+            "<p>You will no longer be emailed when this address touches a decoy or scans the Pi. It stays in the log. "
+            "SSH sign-ins and new devices are still emailed.</p><p>Only do this for a device you trust. If your router "
+            "gives this address to another device, that one goes quiet instead, so give the device a fixed IP address "
+            "in your router.</p>"
+            '<button name="do" value="mute">Stop alerts</button> <a href="/devices">Cancel</a></form>')
 
 
 def honeypot(data, names):
@@ -178,10 +254,11 @@ def page(events, code, wrong="", typed=None):
     body = paragraph(wrong, "bad") + "".join(
         paragraph(text, "ok" if good else "bad", "" if number else buttons(chosen, data, code))
         for number, (good, text) in enumerate(status(chosen, data, now)))
+    typed, stopped = typed or {}, stopped_alerts()
     if chosen["on"]:
         body += paragraph(covered(data, names))
-        shown = {**chosen, **(typed or {})}
-        body += (f'<details{" open" if wrong else ""}><summary>Scan settings</summary>'
+        shown = {**chosen, **typed}
+        body += (f'<details{" open" if "when" in typed else ""}><summary>Scan settings</summary>'
                  '<form method="post" action="/devices">'
                  f'<input type="hidden" name="code" value="{code}">'
                  + when_to_scan(shown, shown.get("typed", ", ".join(chosen["times"])))
@@ -189,6 +266,7 @@ def page(events, code, wrong="", typed=None):
     else:
         body += ("<p>Turn this on to list the devices on your networks, and get an email when a new one "
                  "appears.</p>" + ("<p>The list below is from before it was turned off.</p>" if devices else ""))
+    body += stopped_section(stopped, devices, notes, code, typed.get("ip", ""))
     own = honeypot(data, names)
     if not devices and not own:
         return body
@@ -199,7 +277,7 @@ def page(events, code, wrong="", typed=None):
     def rows(wanted, more=()):
         """In order of IP address."""
         found = [(d["places"][0][0], row(main, d, devices, names, touched.get(main), data.get("last"), code,
-                                         not d["known"])) for main, d in devices.items() if wanted(main, d)]
+                                         not d["known"], stopped)) for main, d in devices.items() if wanted(main, d)]
         return [text for _, text in sorted([*found, *more], key=lambda r: ipaddress.ip_address(r[0]))]
     top = rows(lambda main, d: main in touched)
     new = rows(lambda main, d: main not in touched and not d["known"] and not inventory.hidden(d))
@@ -283,6 +361,8 @@ def save(form):
             save_settings(action, form)
         elif action in ("known", "same"):
             save_note(action, form)
+        elif action in ("mute", "unmute"):
+            save_muted(action, form)
         else:
             raise Wrong(NOT_SAVED)
 
@@ -312,6 +392,33 @@ def save_settings(action, form):
         if action == "on" and not chosen["on"]:
             chosen.update(on=True, turn=secrets.token_hex(8))
     write_json(SCANNING, chosen)
+
+
+def one_address(text):
+    try:
+        ip = ipaddress.ip_address(plain_address(text.strip()))
+    except ValueError:
+        ip = None
+    if not ip or ip.is_multicast or ip.is_loopback or ip.is_unspecified:
+        raise Wrong("Not changed. Enter one device's IP address, such as 192.168.1.50.")
+    return str(ip)
+
+
+def save_muted(action, form):
+    choices, stopped = muted.choices(), stopped_alerts()
+    if action == "mute":
+        ip = one_address(form.get("ip", ""))
+        if ip in stopped:
+            return
+        if len(stopped) >= muted.MAX_MUTED:
+            raise Wrong(f"Not changed. Alerts can be stopped for up to {muted.MAX_MUTED} addresses. Restart one first.")
+        main, _ = last_user(inventory.listed(inventory.found(), read_json(inventory.NOTES, {})), ip)
+        choices[ip] = {"time": int(time.time()), "mac": main}
+    else:
+        ignored = map(muted.tidy, read_json(STATE / "alert" / "status.json", {}).get("ignored", []))
+        choices = {**{ip: note for ip, note in choices.items() if ip not in form.get("ip", "").split()},
+                   **{ip: {} for ip in ignored if ip in form.get("ip", "").split() or choices.get(ip) == {}}}
+    write_json(muted.FILE, choices)
 
 
 def save_note(action, form):

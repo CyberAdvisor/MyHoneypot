@@ -17,8 +17,9 @@ import devices
 import inventory
 import layout
 import mail
+import muted
 import report
-from common import (CLEAR_REQUEST, CLEARED, CONFIG, STATE, WATCHED, WRITERS, beat,
+from common import (CLEAR_REQUEST, CLEARED, CONFIG, LABELS, STATE, WATCHED, WRITERS, beat,
                     beat_age,
                     digest, log_path, newest_first, older, parse_event, parse_events, read_json, write_json)
 
@@ -33,8 +34,8 @@ SHOWN_PORTS = 12
 STEPS = ("If you know this device and were using it just then, an app on it may be looking "
          "around the network. Watch for repeats.",
          "If not, find it in your router by its MAC or IP address, and block it.")
-TRUST = ("If you trust it and this keeps happening, add its IP address to ignore_sources. See "
-         "\"Settings\" in the README.")
+TRUST = ("If you trust it and this keeps happening, open the Devices page and press \"Stop alerts...\" for "
+         "its IP address.")
 NEW_STEPS = ("Did you or a guest just add or reset something? If so, this is probably it. Add it to "
              "your known devices on the Devices page.",
              "If not, find it in your router by its MAC or IP address, and block it. Then change your "
@@ -47,6 +48,8 @@ FIRST_STEPS = ("Look for anything you don't recognize. Being on this list doesn'
                "Give the ones you know a name on your Devices page.",
                "A device that was asleep or switched off is missing here, and will be reported as new when "
                "it returns.")
+SIGN_IN_STEPS = ("If this was you, there is nothing to do.", "If not, unplug the Pi.")
+RESTART = "restart the Pi. Sign in to it and run:\nsudo reboot"
 LISTED_NEW = 30                 # devices described in one email
 JUST_ADDED = 15 * 60            # a visitor this new to the list was not on it when it came
 ZIP_BYTES = 1_000_000           # a longer log than this is sent compressed
@@ -140,9 +143,11 @@ class Alerts:
                 s["logins"] = s.get("logins", 0) + 1
             return
         if kind == "flood":
-            self.alert("Scan flood", now, lambda: self.queue(
+            self.alert("Scan flood", now, lambda: self.notice(
                 "Scan flood", "So many attempts are arriving that some scans, or the MAC "
-                "addresses of some visitors, may be missed for the next hour."))
+                "addresses of some visitors, may be missed for the next hour.",
+                "Open your web page and see which addresses are the most active.",
+                "Find them in your router by MAC or IP address, and block any you don't recognize."))
             return
         checkin.count_device(self.state["tally"], source,
                              "port scan" if kind == "scan" else event.get("decoy"),
@@ -172,6 +177,28 @@ class Alerts:
         else:
             s["extra"] += event["count"] if kind == "skipped" else 1
 
+    def mute(self, stopped):
+        """Follow the choices on the Devices page. Each change is emailed, outside the hourly
+        limit, so that nobody can silence an address unnoticed."""
+        self.ignore = set(stopped)
+        before = set(self.state.setdefault("muted", sorted(stopped)))   # nothing to report the first time
+        for ip in sorted(self.ignore - before):
+            self.state["sources"].pop(ip, None)     # nor what was still to come about it
+            self.muting(ip, "stopped", "You are no longer emailed when this address touches a decoy or scans "
+                        "the Pi. It is still in the log.", "press \"Restart alerts\" on your Devices page, and "
+                        "find out who can open that page.")
+        for ip in sorted(before - self.ignore):
+            self.muting(ip, "restarted", "You are emailed again when this address touches a decoy or scans the "
+                        "Pi.", "find out who can open your Devices page.")
+        self.state["muted"] = sorted(stopped)
+
+    def muting(self, ip, change, opening, if_not):
+        who = devices.called(ip)
+        self.queue(f"Alerts {change} for {who or ip}", layout.join(
+            layout.paragraph(opening),
+            ["WHO", layout.row("Device", who or "name not known"), layout.line("IP address", ip)],
+            layout.steps((SIGN_IN_STEPS[0], f"If not, {if_not}"))), columns=True)
+
     def signed_in(self, event, now):
         """Alert on a real sign-in, whatever the ignore list or hourly limit say,
         so that nobody can hide one behind a flood of other alerts."""
@@ -181,10 +208,11 @@ class Alerts:
         if s:
             s["extra"] += 1
             return
-        self.state["signins"][who] = {"extra": 0, "until": now + SIGN_IN_SECONDS}
+        self.state["signins"][who] = {"source": event["source"], "extra": 0,
+                                       "until": now + SIGN_IN_SECONDS}
         self.report("SSH sign-in from {}", event["source"], "{} signed in to the Pi itself, not a decoy.\n\n"
                     + layout.line("When", self.clock(event["time"])), None,
-                    ("If this was you, there is nothing to do.", "If not, unplug the Pi."), now)
+                    SIGN_IN_STEPS, now)
 
     def log_damaged(self, writer, now):
         """Say that part of a log could not be read, at most once a day for each. Like a
@@ -194,7 +222,7 @@ class Alerts:
         self.state["damaged"][writer] = now
         checkin.count_alert(self.state["tally"], "Damaged log")
         self.queue("Damaged log", layout.join(
-            layout.paragraph(f"Something in the log of the {writer} part could not be read, so it was "
+            layout.paragraph(f"Something in the log of the {LABELS[writer]} part could not be read, so it was "
                              "skipped. Everything else still works."),
             layout.steps(("If the Pi just lost power, or its storage was full, that explains it. There is "
                           "nothing to do.",
@@ -207,8 +235,9 @@ class Alerts:
             if now >= s["until"]:
                 del self.state["signins"][who]
                 if s["extra"]:
-                    self.queue("More SSH sign-ins", f"{who} signed in to the Pi {s['extra']} "
-                               "more time(s) in the 10 minutes after the last alert.")
+                    self.report("More SSH sign-ins", s["source"], f"{{}} signed in to the Pi itself {s['extra']} "
+                                f"more time{'' if s['extra'] == 1 else 's'} in the\n10 minutes after the last "
+                                "email about it.", None, SIGN_IN_STEPS, now)
         for source, s in list(self.state["sources"].items()):
             if s["send_at"] and now >= s["send_at"]:
                 s["touched"], s["send_at"] = True, None
@@ -393,8 +422,15 @@ class Alerts:
             return
         self.state["tally"]["unsent"] += 1
         if count == ALERTS_PER_HOUR + 1:
-            self.queue("Many alerts", "Alerts are paused for up to an hour. "
-                       "The web page has the full list.")
+            self.notice("Many alerts", f"There were more than {ALERTS_PER_HOUR} alerts within an hour, so emails "
+                        "about decoys and scans are paused until that hour is over. New devices and SSH "
+                        "sign-ins are still emailed.",
+                        "Open your web page, which has the full list.",
+                        "Find the busiest addresses in your router, and block any you don't recognize.")
+
+    def notice(self, title, opening, *steps):
+        """Queue an email that is not about one device: what happened, and what to do."""
+        self.queue(title, layout.join(layout.paragraph(opening), layout.steps(steps)), columns=True)
 
     def queue(self, title, text, **options):
         """`options` are passed on to mail.send()."""
@@ -424,13 +460,16 @@ class Health:
                 self.silent_since.pop(name, None)
                 if name in self.state["down"]:
                     self.state["down"].remove(name)
-                    self.alerts.queue("Recovered", f"The {name} part is working again.")
+                    self.alerts.notice("Recovered", f"The {LABELS[name]} part is working again.",
+                                       f"Nothing. If it keeps stopping, {RESTART}")
             elif steady - self.silent_since.setdefault(name, steady) >= SILENT_SECONDS \
                     and name not in self.state["down"]:
                 self.state["down"].append(name)
                 checkin.count_alert(self.state["tally"], "Part stopped")
-                self.alerts.queue("Part stopped", f"The {name} part has stopped. "
-                                  "Restarting the Pi usually fixes this.")
+                self.alerts.notice("Part stopped", f"The {LABELS[name]} part has stopped. Until it is back, the "
+                                   "honeypot misses what that part watches for.",
+                                   "Wait 5 minutes. If a \"Recovered\" email comes, there is nothing to do.",
+                                   f"If not, {RESTART}")
         self.daily(now, steady - self.started)
 
     def daily(self, now, running):
@@ -440,7 +479,7 @@ class Health:
         if first_run or (local.tm_hour >= self.hour and self.state["checked_in"] != today):
             self.state["checked_in"] = today
             title, text = checkin.compose(self.state["tally"], self.state["macs"],
-                                          self.state["down"], now, running)
+                                          self.state["down"], now, running, self.state.get("muted", ()))
             self.alerts.queue(title, text, columns=True)
             self.state["tally"] = checkin.new_tally(now, checkin.reading(checkin.processor))
 
@@ -502,10 +541,14 @@ def clear_log(reader, sender, steady):
         with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(name, content)
         name, content = name + ".zip", packed.getvalue()
-    text = (f"{Alerts.clock(time.time())}: Clear log was used on your web page. All {len(events)} "
-            "events are attached, with any usernames and passwords typed into the decoys, and are "
-            "now being erased from the Pi. If this was not you, unplug the Pi.")
-    if sender.send(steady, "Log cleared", text, (name, content)) \
+    text = layout.join(
+        ["Clear log was used on your web page."],
+        [layout.line("When", Alerts.clock(time.time())),
+         layout.row("Events", f"{len(events)}, all in the attached file")],
+        layout.paragraph("The file includes any usernames and passwords typed into the decoys. The events "
+                         "are now being erased from the Pi."),
+        layout.steps(SIGN_IN_STEPS))
+    if sender.send(steady, "Log cleared", text, (name, content), columns=True) \
             and read_json(CLEAR_REQUEST, {}).get("id") == wanted:       # not cancelled meanwhile
         write_json(CLEARED, {"id": wanted, "time": int(time.time()), "sent": {
             writer: [[len(data), digest(data)] for data in files] for writer, files in parts.items()}})
@@ -522,6 +565,7 @@ def main():
     saved = saved_status = None
     while True:
         now, steady = time.time(), time.monotonic()
+        alerts.mute(muted.current(config["ignore_sources"]))
         for event in reader.new_events():
             alerts.handle(event, now)
         while reader.damaged:
@@ -537,7 +581,8 @@ def main():
             write_json(folder / "state.json", state, private=True)
             saved = snapshot
         status = {**sender.status, "waiting": len(state["queue"]),
-                  "networks": alerts.networks}      # for the Devices page, which cannot read the settings
+                  "networks": alerts.networks,      # for the Devices page, which cannot read the settings
+                  "ignored": config["ignore_sources"]}
         if status != saved_status:
             write_json(folder / "status.json", status)
             saved_status = status

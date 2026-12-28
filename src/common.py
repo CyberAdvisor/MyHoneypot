@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-VERSION = "1.1.1"           # shown on the web page; CHANGELOG.md says what each one brought
+VERSION = "1.2.0"           # shown on the web page; CHANGELOG.md says what each one brought
 
 # The single list of decoy ports. configure.py builds the firewall and the
 # systemd socket from it, so the three can never disagree.
@@ -55,6 +55,9 @@ NOT_SAVED = "Nothing was changed. Go back and try again."
 # Programs that write events, and so must be watched for silence.
 WRITERS = ("decoy", "scan", "signin")
 WATCHED = (*WRITERS, "inventory")
+# What people see them called, in emails and on the web page.
+LABELS = {"decoy": "Decoys", "scan": "Scan detection", "signin": "Sign-in watch", "alert": "Alerts",
+          "inventory": "Device scanning"}
 
 # What each kind of event must hold, and which of the writers writes it.
 KINDS = {
