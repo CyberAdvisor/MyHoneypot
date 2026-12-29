@@ -4,6 +4,14 @@ All notable changes to My Honeypot are documented here.
 
 ---
 
+## [1.3.1] — 2026-12-29
+
+### Fixed
+- Each part of the honeypot is limited to 256 MB of memory, as the README says. Until now Raspberry Pi OS ignored that limit, because it starts with that kind switched off. Nothing had gone wrong, but a fault in one part could have used up all of the Pi's memory.
+
+### Changed
+- If the web page runs out of memory, it says so and what to do.
+
 ## [1.3.0] — 2026-12-29
 
 ### Added

@@ -257,6 +257,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = self.headers.get("Host", "").rsplit(":", 1)[0]
         return host in ("localhost", "127.0.0.1")
 
+    def handle_one_request(self):
+        try:
+            return super().handle_one_request()
+        except MemoryError:
+            pass
+        # Out here, because until the "except" ends, the failed page is still in memory.
+        self.close_connection = True
+        self.problem(503, "The Pi ran out of memory while making this page. The honeypot is still watching. "
+                          "Close any other tabs showing it, wait a minute, and open the log again. If this "
+                          'keeps happening, restart the Pi: see "Memory is full" in the README.', "Out of memory")
+
     def do_GET(self):
         path = self.path.rstrip("?")                # a form without fields adds one
         if not self.host_is_ours():

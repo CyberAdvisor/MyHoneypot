@@ -11,6 +11,9 @@ StateDirectory=honeypot/viewer
 StateDirectoryMode=0750
 CapabilityBoundingSet=
 PrivateNetwork=yes
+# Each open connection reserves this much, and it counts toward LimitDATA. The usual 8M
+# would let idle connections use it all up.
+LimitSTACK=2M
 RestrictAddressFamilies=AF_INET AF_UNIX
 
 [Install]

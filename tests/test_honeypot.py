@@ -693,6 +693,17 @@ class ClearLogTest(PageCase):
         self.assertIn(f"**Version:** {common.VERSION}\n", (ROOT / "README.md").read_text())
         self.assertEqual(re.search(r"## \[(.+?)\]", (ROOT / "CHANGELOG.md").read_text())[1], common.VERSION)
 
+    def test_running_out_of_memory_is_explained(self):
+        def fail():
+            raise MemoryError
+        with mock.patch.dict(viewer.Handler.PAGES, {"/": ("text/html; charset=utf-8", fail)}):
+            code, page = self.ask("GET", "/")
+        self.assertEqual(code, 503)
+        self.assertIn("ran out of memory", page)
+        self.assertIn("restart the Pi", page)
+        self.assertIn("**Memory is full.**", (ROOT / "README.md").read_text())      # where the page sends people
+        self.assertEqual(self.ask("GET", "/")[0], 200)                              # and it carries on
+
     def press(self, action="erase"):
         code = re.search('name="code" value="(.+?)"', self.ask("GET", "/clear?")[1]).group(1)
         body = f"code={code}&do={action}"
@@ -1454,6 +1465,13 @@ class ConfigureTest(unittest.TestCase):
         made = re.search(r"for name in ([a-z ]+); do[^\n]*\n\tinstall -d -m 750", (ROOT / "install.sh").read_text())
         self.assertLessEqual(hidden, set(made[1].split()))                                  # or it would not start
         self.assertGreater(int(re.search(r"LimitFSIZE=(\d+)M", unit)[1]) * 1_000_000, 2 * common.MAX_LOG_BYTES)
+
+    def test_memory_limits(self):
+        shared, page = ((ROOT / "units" / file).read_text() for file in ("hardening.conf", "honeypot-viewer.service"))
+        limit, tasks = (int(re.search(rf"(?m)^{name}=(\d+)", shared)[1]) for name in ("LimitDATA", "TasksMax"))
+        self.assertIn(f"\nMemoryMax={limit}M\n", shared)
+        # Idle connections to the page must leave most of the limit for making it.
+        self.assertLess(tasks * int(re.search(r"(?m)^LimitSTACK=(\d+)M", page)[1]), limit / 2)
 
     def test_another_firewall_is_noticed_before_an_update(self):
         labels = re.findall(r'need "(no [^"]+)" no_', (ROOT / "install.sh").read_text())

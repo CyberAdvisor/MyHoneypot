@@ -4,7 +4,7 @@
 
 My Honeypot is a device nobody has a reason to touch. It offers fake services and emails you when someone tries them, or scans it. It records each visitor's IP and MAC address, and any username and password they try.
 
-**New in 1.3.0:** you can remove a device from the list on the Devices page.
+**New in 1.3.1:** each part's memory limit now works on Raspberry Pi OS.
 
 **New in 1.1.0:** it can also list the devices on your networks, and email you when a new one appears. This is off until you turn it on: see [Device scanning](#device-scanning).
 
@@ -27,7 +27,7 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
 - **Device list:** if you turn it on, the honeypot also lists the devices on your networks and emails you about new ones
 - **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see [Usage count](#usage-count)
-- **Version:** 1.3.0
+- **Version:** 1.3.1
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
 
@@ -200,6 +200,8 @@ ssh -t -p 22022 pi@192.168.1.50 sudo reboot
 
 If the next check-in still says so, another program on the Pi is using it. The honeypot's own parts are each limited to 256 MB.
 
+**"Out of memory" on the web page.** Making that page took more than 256 MB, usually because it was open many times at once. The honeypot is still watching. Close the other tabs, wait a minute, and open it again. If it keeps happening, restart the Pi as above.
+
 **"Damaged log" email.** Something in one part's log could not be read, and was skipped. After a power cut or with full storage, this is normal. Otherwise someone may have broken into that part: unplug the Pi, and set it up again on a newly written memory card.
 
 **A figure says "not available"?** The Pi did not provide it. Restart the Pi as above. If it is still missing the next day, that system or model doesn't offer it; the rest of the check-in is still right.
@@ -277,10 +279,10 @@ ssh -t -p 22022 pi@192.168.1.50 'sudo systemctl stop honeypot-inventory && sudo 
 
 ## Usage count
 
-This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.3.0 it is one of these:
+This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.3.1 it is one of these:
 
-- `https://mhp-count.goatcounter.com/count?p=/active/1.3.0/scanning-on` if device scanning is on
-- `https://mhp-count.goatcounter.com/count?p=/active/1.3.0/scanning-off` if it is off
+- `https://mhp-count.goatcounter.com/count?p=/active/1.3.1/scanning-on` if device scanning is on
+- `https://mhp-count.goatcounter.com/count?p=/active/1.3.1/scanning-off` if it is off
 
 **What it says:** the version number, whether device scanning is on, and that a program on Linux is asking, which is the same for every Pi. There is no name, number or code that tells your honeypot from another, and nothing about your network, devices or alerts. GoatCounter, the service that counts, is reached from your internet (IP) address, as any website is, but says it does not store that. It may add one to the total for your country. See [GoatCounter's privacy policy](https://www.goatcounter.com/help/privacy).
 
