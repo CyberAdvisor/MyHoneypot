@@ -824,7 +824,7 @@ class ClearLogTest(PageCase):
 
 
 def forget_devices():
-    for path in (common.SCANNING, common.SCAN_OPEN, inventory.NOTES, inventory.FOUND, muted.FILE,
+    for path in (common.SCANNING, common.SCAN_OPEN, inventory.NOTES, inventory.FOUND, inventory.REMOVED, muted.FILE,
                  common.STATE / "alert" / "status.json"):
         path.unlink(missing_ok=True)
 
@@ -959,6 +959,57 @@ class DeviceListTest(unittest.TestCase):
                          ("Sam's <phone>", 1000, True))
         self.assertEqual(self.scan(9900, {"": {PHONE: ["192.168.1.64"]}}), [])       # it changed back
         self.assertEqual(len(inventory.listed(self.finder.data, common.read_json(inventory.NOTES, {}))), 3)
+
+    def test_a_removed_device(self):
+        def on_the_list():
+            return set(inventory.listed(inventory.found(), common.read_json(inventory.NOTES, {})))
+        self.first_scan()
+        self.press(do="known", mac=PHONE, label="Sam")
+        self.scan(2000, {"": {PHONE2: ["192.168.1.71"], PLUG: ["192.168.1.72"]}})
+        self.press(do="same", mac=PHONE2, **{"as": PHONE})
+        self.press(do="remove", mac=PHONE2)                     # its earlier address goes with it
+        self.assertEqual(on_the_list(), {ROUTER, PLUG})         # at once, before the scanner deletes it
+        self.assertEqual(common.read_json(inventory.NOTES, {}), {})
+        self.assertRaises(devicepage.Wrong, self.press, do="remove", mac=PHONE2)
+        self.press(do="remove", mac=PLUG)                       # the first request is not lost
+        self.assertEqual(on_the_list(), {ROUTER})
+        self.finder.data["full"] = True
+        self.assertTrue(self.finder.drop_removed())
+        self.assertEqual((set(self.finder.data["devices"]), self.finder.data["full"]), ({ROUTER}, False))
+        self.assertFalse(self.finder.drop_removed())
+        (title, text), = self.scan(3000, {"": {PHONE2: ["192.168.1.71"]}})      # it is back: new, without its name
+        self.assertEqual(title, "New or returning device on Home")
+        self.assertEqual(on_the_list(), {ROUTER, PHONE2})
+        self.assertFalse(inventory.listed(inventory.found(), {})[PHONE2]["known"])
+        self.press(do="remove", mac=PHONE2)                     # and can be removed again
+        self.assertEqual(on_the_list(), {ROUTER})
+        self.assertEqual(set(common.read_json(inventory.REMOVED, {})), {PHONE2})        # old requests are not kept
+
+    def test_removed_while_a_scan_runs(self):
+        self.first_scan()
+        self.press(do="remove", mac=PHONE)
+        (title, _), = self.scan(2000, {"": {PHONE: ["192.168.1.64"], ROUTER: ["192.168.1.1"]}})
+        self.assertEqual(title, "New or returning device on Home")
+        self.assertEqual(self.finder.data["devices"][PHONE]["first"], 2000)
+
+    def test_a_damaged_removal_removes_nothing(self):
+        self.first_scan()
+        for text in ("", "[]", "5", f'{{"{PHONE}": "x"}}', f'{{"{PHONE}": null}}'):
+            inventory.REMOVED.write_text(text)
+            self.assertEqual(len(inventory.found()["devices"]), 2, text)
+            self.assertFalse(self.finder.drop_removed())
+        inventory.REMOVED.write_text("[]")
+        self.press(do="remove", mac=PHONE)
+        self.assertEqual(set(inventory.found()["devices"]), {ROUTER})
+        self.assertIn("viewer/" + inventory.REMOVED.name, (ROOT / "update.sh").read_text())
+
+    def test_the_scanner_deletes_while_scanning_is_off(self):
+        self.first_scan()
+        self.press(do="remove", mac=PHONE)
+        common.write_json(common.SCANNING, {"on": False})
+        with mock.patch("sweep.networks", return_value=[]), mock.patch("sweep.time.sleep", side_effect=KeyboardInterrupt):
+            self.assertRaises(KeyboardInterrupt, sweep.main)
+        self.assertEqual(set(common.read_json(inventory.FOUND, {})["devices"]), {ROUTER})
 
     def test_old_private_addresses_are_dropped(self):
         self.first_scan()
@@ -1242,6 +1293,39 @@ class DevicePageTest(PageCase):
             self.assertEqual(self.send(do="mute", ip="192.168.1.64")[0], 500)
         with mock.patch.object(muted, "MAX_MUTED", 0):
             self.assertIn("up to 0 addresses", self.send(do="mute", ip="192.168.1.64")[1])
+
+    def test_remove(self):
+        now = int(time.time())
+        common.write_json(inventory.FOUND, {"scan": 1, "last": now, "answered": 2, "networks": [
+            {"vlan": "", "own": "192.168.1.50", "mac": "dc:a6:32:00:00:01", "whole": "a", "part": "a"}], "devices": {
+            mac: {"places": [[ip, ""]], "first": now, "last": now, "name": name, "maker": "", "baseline": True}
+            for mac, ip, name in ((PHONE, "192.168.1.64", "<b>phone"), (PLUG, "192.168.1.72", "plug"))}})
+        self.assertEqual(self.ask("GET", "/devices")[1].count(">Remove...</a>"), 2)     # not the honeypot itself
+        page = self.ask("GET", f"/remove?{PHONE}")[1]
+        self.assertIn("Device scanning is off", page)
+        self.assertNotIn("You stopped the alerts", page)
+        common.write_json(common.SCANNING, {"on": True, "when": "15", "turn": "a"})
+        self.send(do="mute", ip="192.168.1.64")
+        common.write_json(muted.FILE, {**muted.choices(), "192.168.1.60": {"time": now, "mac": PHONE},   # it had this one before
+                                       "192.168.1.72": {"time": now, "mac": PLUG}})
+        page = self.ask("GET", f"/remove?{PHONE}")[1]
+        for expected in ("Remove &lt;b&gt;phone", "To keep it away", "alerts for 192.168.1.60, 192.168.1.64"):
+            self.assertIn(expected, page)
+        self.assertIn("not on the list", self.ask("GET", "/remove?%3Cb%3E")[1])
+        self.assertEqual(self.send(code="x", do="remove", mac=PHONE)[0], 403)
+        with mock.patch("devicepage.write_json", side_effect=OSError(28, "No space left on device")):
+            status, text = self.send(do="remove", mac=PHONE)
+        self.assertEqual(status, 500)
+        self.assertIn("Nothing was changed", text)
+        self.assertEqual(len(inventory.found()["devices"]), 2)
+        events = len(viewer.all_events())
+        self.assertEqual(self.send(do="remove", mac=PHONE)[0], 303)
+        self.assertNotIn("phone", self.ask("GET", "/devices")[1].partition("Known devices")[2])
+        self.assertEqual(set(muted.current([])), {"192.168.1.72"})
+        self.assertEqual(len(viewer.all_events()), events)
+        status, text = self.send(do="remove", mac=PHONE)        # already removed in another window
+        self.assertEqual(status, 400)
+        self.assertIn("no longer on the list", text)
 
     def test_the_old_setting_can_be_undone(self):
         common.write_json(common.STATE / "alert" / "status.json", {"ignored": ["192.168.1.7", "192.168.1.8"]})

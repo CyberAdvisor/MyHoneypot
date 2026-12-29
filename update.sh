@@ -27,7 +27,7 @@ if [ ! -d $KEEP ]; then
 	rm -rf $KEEP.new
 	mkdir -m 700 $KEEP.new
 	cp /etc/honeypot/alert.json $KEEP.new/
-	for file in viewer/scanning.json viewer/devices.json viewer/counting.json viewer/muted.json inventory/devices.json; do
+	for file in viewer/scanning.json viewer/devices.json viewer/counting.json viewer/muted.json viewer/removed.json inventory/devices.json; do
 		[ ! -e $STATE/$file ] || install -D -m 600 $STATE/$file $KEEP.new/$file
 	done
 	sync

@@ -4,6 +4,12 @@ All notable changes to My Honeypot are documented here.
 
 ---
 
+## [1.3.0] — 2026-12-29
+
+### Added
+- "Remove..." on the Devices page takes a device off the list, with your name for it and its earlier addresses. Any alerts you stopped for it restart. The log is not changed, and a device that is still on your network comes back as new, with an email.
+- This also undoes adding a phone as a new device when it was one you already had: remove it, scan again, and link it.
+
 ## [1.2.0] — 2026-12-28
 
 ### Added

@@ -261,9 +261,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.rstrip("?")                # a form without fields adds one
         if not self.host_is_ours():
             return self.send_error(403)
-        if path.startswith("/device?"):
+        if path.startswith(("/device?", "/remove?")):
+            build = devicepage.device_page if path.startswith("/device?") else devicepage.remove_page
             mac = urllib.parse.unquote(path.partition("?")[2])
-            return self.reply(200, "text/html; charset=utf-8", document(devicepage.device_page(mac, DEVICES_CODE)))
+            return self.reply(200, "text/html; charset=utf-8", document(build(mac, DEVICES_CODE)))
         if path.startswith("/stop?"):
             return self.stop_alerts(urllib.parse.parse_qs(path.partition("?")[2]).get("ip", [""])[0])
         if path not in self.PAGES:

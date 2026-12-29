@@ -149,6 +149,7 @@ class Finder:
             for mac, ips in macs.items():
                 places[mac] += [[ip, vlan] for ip in ips]
         self.forget(now)
+        self.drop_removed()                         # one that still answers is new again
         self.data["scan"] += 1
         known, started = self.data["devices"], self.data["started"]
         # New devices first, while the others' previous addresses are still there.
@@ -186,6 +187,13 @@ class Finder:
             if inventory.private(mac) and now - device["last"] > FORGET_SECONDS \
                     and not notes.get(mac, {}).get("label"):
                 del self.data["devices"][mac]
+
+    def drop_removed(self):
+        """Delete what you removed on the Devices page. Returns whether there was any."""
+        dropped = inventory.drop_removed(self.data["devices"])
+        if dropped:
+            self.data["full"] = False
+        return dropped
 
     def look_up_names(self):
         for device in self.data["devices"].values():
@@ -228,6 +236,8 @@ def main():
     while True:
         beat("inventory")
         now, chosen = int(time.time()), inventory.settings()
+        if finder.drop_removed():                   # even while scanning is off
+            write_json(inventory.FOUND, finder.data)
         if time.monotonic() >= look_after:          # even while scanning is off; nothing is sent
             look_after = time.monotonic() + OWN_SECONDS
             if finder.is_on(networks()):

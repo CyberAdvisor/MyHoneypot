@@ -131,7 +131,8 @@ def row(main, device, devices, names, touched, last_scan, code, new, stopped):
     if silent:
         red += (f'<br><span class="bad">Alerts stopped{since(stopped[silent[0]])}'
                 + (f" for {', '.join(silent)}" if len(ips) > 1 else "") + "</span>")
-    action += f'<div class="line">{alerts_button(silent, ips[0], code)}</div>'
+    action += (f'<div class="line">{alerts_button(silent, ips[0], code)}</div>'
+               f'<div class="line"><a href="/remove?{main}">Remove...</a></div>')
     seen = "Online at the last scan" if device["last"] == last_scan else f"Last seen {when(device['last'])}"
 
     def cell(first, others):
@@ -317,12 +318,45 @@ def turn_on_page(code, wrong="", typed=None):
             + '<button name="do" value="on">Turn on</button> <a href="/devices">Cancel</a></form>')
 
 
+NOT_LISTED = ('<h2>Device</h2><p class="bad">That device is not on the list. It may have been removed, or linked to '
+              'another one.</p><p><a href="/devices">Back to Devices</a></p>')
+
+
+def stopped_for(main, device, notes, stopped):
+    """The addresses whose alerts restart when a device is removed: the ones it uses, and
+    the ones that were stopped because of it."""
+    ips = {place[0] for place in device["places"]}
+    return [ip for ip, note in sorted(stopped.items())
+            if ip in ips or note and inventory.current(notes, note["mac"]) == main]
+
+
+def remove_page(main, code):
+    """Asks before removing."""
+    notes = read_json(inventory.NOTES, {})
+    device = inventory.listed(inventory.found(), notes).get(main)
+    if not device:
+        return NOT_LISTED
+    earlier = [mac for mac in device["macs"] if mac != device["mac"]]
+    silent = stopped_for(main, device, notes, stopped_alerts())
+    return (f"<h2>Remove {esc(inventory.called(device))}</h2><p>{esc(device['places'][0][0])}, {device['mac']}"
+            + (f"<small>Earlier: {', '.join(earlier)}</small>" if earlier else "") + "</p>"
+            "<p>This takes it off the list, with your name for it and its earlier addresses. The log is not changed.</p>"
+            + ("<p>If it is still on your network, it comes back as new, and you are emailed. To keep it away, block "
+               "it in your router.</p>" if inventory.settings()["on"] else
+               "<p>Device scanning is off. If you turn it on and this device is still on your network, it comes back "
+               "as new, and you are emailed.</p>")
+            + (f"<p>You stopped the alerts for {esc(', '.join(silent))}. They restart, because another device may get "
+               "that address.</p>" if silent else "")
+            + f'<form method="post" action="/devices"><input type="hidden" name="code" value="{code}">'
+            f'<input type="hidden" name="mac" value="{main}">'
+            '<button name="do" value="remove">Remove</button> <a href="/devices">Cancel</a></form>')
+
+
 def device_page(main, code):
     devices = inventory.listed(inventory.found(), read_json(inventory.NOTES, {}))
     device = devices.get(main)
     if not device:
-        return '<h2>Device</h2><p class="bad">That device is not on the list. It may have been linked to ' \
-               'another one.</p><p><a href="/devices">Back to Devices</a></p>'
+        return NOT_LISTED
     hidden = f'<input type="hidden" name="code" value="{code}"><input type="hidden" name="mac" value="{main}">'
     address = f"{esc(device['places'][0][0])}, {device['mac']}"
     if device["known"]:
@@ -361,6 +395,8 @@ def save(form):
             save_settings(action, form)
         elif action in ("known", "same"):
             save_note(action, form)
+        elif action == "remove":
+            remove(form.get("mac"))
         elif action in ("mute", "unmute"):
             save_muted(action, form)
         else:
@@ -415,10 +451,15 @@ def save_muted(action, form):
         main, _ = last_user(inventory.listed(inventory.found(), read_json(inventory.NOTES, {})), ip)
         choices[ip] = {"time": int(time.time()), "mac": main}
     else:
-        ignored = map(muted.tidy, read_json(STATE / "alert" / "status.json", {}).get("ignored", []))
-        choices = {**{ip: note for ip, note in choices.items() if ip not in form.get("ip", "").split()},
-                   **{ip: {} for ip in ignored if ip in form.get("ip", "").split() or choices.get(ip) == {}}}
+        choices = restarted(choices, form.get("ip", "").split())
     write_json(muted.FILE, choices)
+
+
+def restarted(choices, ips):
+    """The choices once alerts are restarted for these addresses."""
+    ignored = map(muted.tidy, read_json(STATE / "alert" / "status.json", {}).get("ignored", []))
+    return {**{ip: note for ip, note in choices.items() if ip not in ips},
+            **{ip: {} for ip in ignored if ip in ips or choices.get(ip) == {}}}
 
 
 def save_note(action, form):
@@ -435,6 +476,28 @@ def save_note(action, form):
             raise Wrong("Not saved. Choose one of your known devices.")
         notes[mac] = {"known": True, "label": devices[old]["label"], "first": devices[old]["first"]}
         notes[old] = {"now": mac}
-    # Notes about devices that have been dropped from the list go too.
-    keep = data["devices"].keys() | {inventory.current(notes, m) for m in data["devices"]}
+    save_notes(notes, data["devices"])
+
+
+def save_notes(notes, devices):
+    """Notes about devices that are no longer on the list are left out."""
+    keep = devices.keys() | {inventory.current(notes, m) for m in devices}
     write_json(inventory.NOTES, {m: note for m, note in notes.items() if m in keep})
+
+
+def remove(main):
+    """Take a device off the list, under all its addresses. Only sweep.py may write the
+    list, so this leaves it a request, which found() already follows."""
+    notes, stopped = read_json(inventory.NOTES, {}), stopped_alerts()
+    device = inventory.listed(inventory.found(), notes).get(main)
+    if not device:
+        raise Wrong("Not removed. That device is no longer on the list.")
+    all_found = read_json(inventory.FOUND, {})["devices"]
+    before = read_json(inventory.REMOVED, {})
+    waiting = {mac: first for mac, first in before.items() if mac in all_found and all_found[mac]["first"] == first} \
+        if isinstance(before, dict) else {}         # the others are deleted already
+    # First, because if this fails, nothing has changed.
+    write_json(inventory.REMOVED, waiting | {mac: all_found[mac]["first"] for mac in device["macs"]})
+    save_notes(notes, inventory.found()["devices"])
+    if silent := stopped_for(main, device, notes, stopped):
+        write_json(muted.FILE, restarted(muted.choices(), silent))

@@ -4,7 +4,7 @@
 
 My Honeypot is a device nobody has a reason to touch. It offers fake services and emails you when someone tries them, or scans it. It records each visitor's IP and MAC address, and any username and password they try.
 
-**New in 1.2.0:** you can stop the alerts for a device you trust, and restart them, on the Devices page.
+**New in 1.3.0:** you can remove a device from the list on the Devices page.
 
 **New in 1.1.0:** it can also list the devices on your networks, and email you when a new one appears. This is off until you turn it on: see [Device scanning](#device-scanning).
 
@@ -27,7 +27,7 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
 - **Device list:** if you turn it on, the honeypot also lists the devices on your networks and emails you about new ones
 - **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see [Usage count](#usage-count)
-- **Version:** 1.2.0
+- **Version:** 1.3.0
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
 
@@ -247,6 +247,10 @@ A new device that tries the Pi's ports before a scan finds it is emailed as new 
 
 The device may show up there once more after you change this. Then assign it a fixed IP address in your router, often called a DHCP reservation, so it always has the same one in your alerts. On its own that is not enough, because the router ties it to the MAC address. A private address you gave no name is dropped from the list after 30 days unseen.
 
+**Remove a device:** press "Remove..." beside it, then "Remove". It leaves the list with your name for it and its earlier addresses, and any alerts you stopped for it restart. The log keeps what it did. If it is still on your network, the next scan lists it as new and you are emailed; to keep it away, block it in your router.
+
+**Added a phone as new, but it is one you already had?** Press "Remove..." beside the new entry, then "Remove". While the phone is on your Wi-Fi, press "Scan Now", and reload the page after a minute. Then press "It is one of my known devices..." beside it, as above.
+
 **The honeypot itself** is outlined among your known devices, with its IP and MAC addresses, even while scanning is off. It is never reported as a new device.
 
 **To rename the honeypot,** follow "Installing a new version" below, and add `--name` and the new name after `./update.sh` in step 2. This is the name other devices see and the decoys use, so the page cannot change it. Your settings and device list are kept, but the history is cleared.
@@ -273,10 +277,10 @@ ssh -t -p 22022 pi@192.168.1.50 'sudo systemctl stop honeypot-inventory && sudo 
 
 ## Usage count
 
-This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.2.0 it is one of these:
+This is only used to see how many honeypots are in use. No private data is collected: nothing about your internal network, and not your IP address. Each honeypot asks for one web address a week. For version 1.3.0 it is one of these:
 
-- `https://mhp-count.goatcounter.com/count?p=/active/1.2.0/scanning-on` if device scanning is on
-- `https://mhp-count.goatcounter.com/count?p=/active/1.2.0/scanning-off` if it is off
+- `https://mhp-count.goatcounter.com/count?p=/active/1.3.0/scanning-on` if device scanning is on
+- `https://mhp-count.goatcounter.com/count?p=/active/1.3.0/scanning-off` if it is off
 
 **What it says:** the version number, whether device scanning is on, and that a program on Linux is asking, which is the same for every Pi. There is no name, number or code that tells your honeypot from another, and nothing about your network, devices or alerts. GoatCounter, the service that counts, is reached from your internet (IP) address, as any website is, but says it does not store that. It may add one to the total for your country. See [GoatCounter's privacy policy](https://www.goatcounter.com/help/privacy).
 

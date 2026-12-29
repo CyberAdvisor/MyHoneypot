@@ -1,8 +1,9 @@
 """The device list: what device scanning found, what you said about it, and when to scan.
 
 Two programs keep it, each writing only its own files. sweep.py writes what it
-found, by MAC address. The viewer writes your settings and notes. Everyone else
-reads both through listed(), which puts them together.
+found, by MAC address. The viewer writes your settings and notes, and which devices
+you removed; sweep.py then deletes those from its own file. Everyone else reads both
+through listed(), which puts them together.
 
 A device is recognized by its MAC address, never by its name, because a device
 chooses its name itself.
@@ -14,6 +15,7 @@ from common import SCANNING, STATE, read_json
 
 FOUND = STATE / "inventory" / "devices.json"
 NOTES = STATE / "viewer" / "devices.json"       # MAC -> {"known", "label", "first"} or {"now": MAC}
+REMOVED = STATE / "viewer" / "removed.json"     # MAC -> its "first", so that one that comes back is not meant
 EVERY = {"15": "every 15 minutes", "60": "every hour"}
 MAX_TIMES = 12
 MAX_LABEL = 40
@@ -27,7 +29,20 @@ def settings():
 
 
 def found():
-    return read_json(FOUND, {})
+    """What sweep.py found, without what you removed, even if it is not deleted yet."""
+    data = read_json(FOUND, {})
+    drop_removed(data.get("devices", {}))
+    return data
+
+
+def drop_removed(devices):
+    """Take out the devices you removed on the Devices page. Returns whether there were any."""
+    removed = read_json(REMOVED, {})
+    gone = [mac for mac, device in devices.items() if removed.get(mac) == device["first"]] \
+        if isinstance(removed, dict) else []
+    for mac in gone:
+        del devices[mac]
+    return bool(gone)
 
 
 # --- When to scan ------------------------------------------------------------
