@@ -403,6 +403,8 @@ While it runs, for a few minutes, the old version is gone: no firewall, decoys o
 
 ## Tests of the code
 
+GitHub Actions runs these tests on Ubuntu for pushes to `main` and pull requests. They use temporary state and simulated devices. The workflow does not connect to or update a Raspberry Pi.
+
 `python3 -m unittest discover tests`
 
 ## Getting help
