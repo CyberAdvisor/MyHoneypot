@@ -1,5 +1,9 @@
 # <img src="images/logo.svg" alt="" width="32" height="32" align="top"> My Honeypot
 
+**Current version 1.3.1**
+
+[View changelog](CHANGELOG.md)
+
 **A free early warning for your home network, on a Raspberry Pi**
 
 My Honeypot is a device nobody has a reason to touch. It offers fake services and emails you when someone tries them, or scans it. It records each visitor's IP and MAC address, and any username and password they try.
@@ -12,7 +16,7 @@ My Honeypot is a device nobody has a reason to touch. It offers fake services an
 
 *An alert email, with made-up details.*
 
-<img src="images/devices-page.png" alt="The Devices page, listing new devices, possibly returning ones and known ones" width="620">
+<img src="images/devices-page.png" alt="My Honeypot Devices showing scan status, new or returning devices and known devices" width="620">
 
 *The Devices page, with made-up devices.*
 
@@ -27,9 +31,6 @@ It is part of the "My" family of free utilities from [Michael Lines](https://mic
 - **Dependencies:** none beyond the system's own packages: Python's standard library and `nftables`
 - **Device list:** if you turn it on, the honeypot also lists the devices on your networks and emails you about new ones
 - **Usage count:** once a week it tells the author that one more honeypot is running, with only its version number and whether device scanning is on. You can turn it off: see [Usage count](#usage-count)
-- **Version:** 1.3.1
-
-[CHANGELOG.md](CHANGELOG.md) lists what has changed in each version.
 
 ## Parts
 

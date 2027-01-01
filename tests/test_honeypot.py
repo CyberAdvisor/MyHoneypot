@@ -690,7 +690,9 @@ class ClearLogTest(PageCase):
         for heading in ("<h1>My Honeypot</h1>", "<h1>Honeypot</h1>"):       # the Apple Shortcut, new and old
             self.assertIn(heading, page)
         self.assertIn(f"Version {common.VERSION}", page)
-        self.assertIn(f"**Version:** {common.VERSION}\n", (ROOT / "README.md").read_text())
+        intro = (ROOT / "README.md").read_text().splitlines()
+        self.assertEqual(intro[2], f"**Current version {common.VERSION}**")
+        self.assertEqual(intro[4], "[View changelog](CHANGELOG.md)")
         self.assertEqual(re.search(r"## \[(.+?)\]", (ROOT / "CHANGELOG.md").read_text())[1], common.VERSION)
 
     def test_running_out_of_memory_is_explained(self):
